@@ -9,7 +9,7 @@ themselves.
 Batching is what keeps the hot path cheap — a batch becomes one transaction —
 and it is bounded three ways so nothing waits long to become durable: a
 batch holding a terminal event commits as soon as no further event is already
-queued behind it, and otherwise a batch closes at 256 events or 50
+queued behind it (a task served from the cache excepted), and otherwise a batch closes at 256 events or 50
 milliseconds, whichever comes first. A run with little going on therefore
 commits each task's end at once, and a run whose tasks finish faster than
 they can be written commits them many at a time.
@@ -22,6 +22,7 @@ next :meth:`StoreWriter.put`, :meth:`StoreWriter.flush` or
 
 from __future__ import annotations
 
+import json
 import queue
 import threading
 import time
@@ -42,6 +43,20 @@ MAX_BATCH_EVENTS = 256
 
 MAX_BATCH_SECONDS = 0.05
 """How long the first event of a batch waits for company."""
+
+
+def _ends_work(event: StoredEvent) -> bool:
+    """Return whether *event* ends something a reader may be waiting on.
+
+    A task served from the cache ended nothing that was running, and a
+    re-run produces thousands of them faster than each could be committed
+    alone, so they wait for the batch like any other event.
+    """
+    if event.type not in TERMINAL_EVENTS:
+        return False
+    if event.type != "task_completed":
+        return True
+    return json.loads(event.payload).get("status") != "cached"
 
 
 @dataclass
@@ -184,7 +199,7 @@ class StoreWriter:
                 pending.append(item)
                 if deadline is None:
                     deadline = time.monotonic() + MAX_BATCH_SECONDS
-                urgent = urgent or item.type in TERMINAL_EVENTS
+                urgent = urgent or _ends_work(item)
                 if len(pending) >= MAX_BATCH_EVENTS or time.monotonic() >= deadline:
                     self._commit(store, pending)
                     pending, deadline, urgent = [], None, False

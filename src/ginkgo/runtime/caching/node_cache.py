@@ -39,11 +39,15 @@ class CacheHit:
     """A validated cached result for one node.
 
     ``value`` is the stored result, or the :class:`DynamicTemplate` of a task
-    that returned task expressions.
+    that returned task expressions. ``artifact_ids`` maps the entry's output
+    paths to the artifacts that hold them, and ``extra`` is what the task's
+    runner stored with the entry.
     """
 
     value: Any
     cache_key: str
+    artifact_ids: dict[str, str]
+    extra: dict[str, Any] | None = None
 
 
 @dataclass(kw_only=True)
@@ -74,16 +78,32 @@ class NodeCache:
         self.ensure_cache_key(node=node)
         assert node.cache_key is not None
         assert node.resolved_args is not None
-        cached_result = self.cache_store.load(cache_key=node.cache_key, task_def=node.task_def)
+        # One read of the index row serves the presence check, the
+        # environment check, output validation and the hit that is returned.
+        entry = self.index.entry(node.cache_key)
+        if entry is None:
+            return None
+        cached_result = self.cache_store.load(
+            cache_key=node.cache_key, task_def=node.task_def, entry=entry
+        )
         if cached_result is MISSING:
             return None
+        artifact_ids = entry.artifact_ids
         valid = self._is_valid_cached_result(
             cache_key=node.cache_key,
             task_def=node.task_def,
             value=cached_result,
             resolved_args=node.resolved_args,
+            artifact_ids=artifact_ids,
         )
-        return CacheHit(value=cached_result, cache_key=node.cache_key) if valid else None
+        if not valid:
+            return None
+        return CacheHit(
+            value=cached_result,
+            cache_key=node.cache_key,
+            artifact_ids=artifact_ids,
+            extra=entry.extra,
+        )
 
     def ensure_cache_key(self, *, node: NodeRun) -> None:
         """Compute and store a prepared node's cache key and input hashes, once.
@@ -144,7 +164,12 @@ class NodeCache:
         if content_key is None:
             return None
 
-        cached_result = self.cache_store.load(cache_key=content_key, task_def=node.task_def)
+        entry = self.index.entry(content_key)
+        if entry is None:
+            return None
+        cached_result = self.cache_store.load(
+            cache_key=content_key, task_def=node.task_def, entry=entry
+        )
         if cached_result is MISSING or not self._declared_outputs_present(
             task_def=node.task_def,
             resolved_args=node.resolved_args,
@@ -157,7 +182,12 @@ class NodeCache:
             task_def=node.task_def,
             resolved_args=node.resolved_args,
         )
-        return CacheHit(value=cached_result, cache_key=content_key)
+        return CacheHit(
+            value=cached_result,
+            cache_key=content_key,
+            artifact_ids=entry.artifact_ids,
+            extra=entry.extra,
+        )
 
     def record_stat_index_entry(self, *, node: NodeRun, cache_key: str) -> None:
         """Record a stat-index entry for a completed task."""
@@ -171,15 +201,12 @@ class NodeCache:
         )
         self.index.record_stat_index(stat_key=stat_key, cache_key=cache_key)
 
-    def propagate_known_digests(self, *, cache_key: str) -> None:
+    def propagate_known_digests(self, *, artifact_ids: dict[str, str]) -> None:
         """Populate the digest registry from a cache entry's artifact IDs.
 
         Called on cache hits so that downstream tasks can skip re-hashing
         file outputs that this task produced.
         """
-        artifact_ids = self.cache_store.load_artifact_ids(cache_key=cache_key)
-        if artifact_ids is None:
-            return
         self.digests.record_artifacts(artifact_ids)
 
     def _is_valid_cached_result(
@@ -189,6 +216,7 @@ class NodeCache:
         task_def: TaskDef,
         value: Any,
         resolved_args: dict[str, Any],
+        artifact_ids: dict[str, str],
     ) -> bool:
         """Return whether a cached value still satisfies return validation.
 
@@ -201,6 +229,7 @@ class NodeCache:
             task_def=task_def,
             value=value,
             resolved_args=resolved_args,
+            artifact_ids=artifact_ids,
         ):
             return False
         if isinstance(value, DynamicTemplate):

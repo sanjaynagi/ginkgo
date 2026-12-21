@@ -381,3 +381,91 @@ def test_a_stat_in_hand_gives_the_same_digest(index: CacheIndex, tmp_path: Path)
     assert memo.hash_stated_file(resolved, resolved.stat()) == HashMemo(index=index).hash_file(
         path
     )
+
+
+class TestReadsCommitOnlyTheirOwnTables:
+    """A read leaves held writes to tables it does not draw on."""
+
+    def test_a_read_of_another_table_commits_nothing(
+        self, index: CacheIndex, db_path: Path
+    ) -> None:
+        with index.deferring_writes():
+            index.record_stat_index(stat_key="s1", cache_key="k1")
+
+            assert index.entry("k1") is None
+            assert not index.has_entry("k1")
+            assert _rows(db_path, "stat_index") == 0
+        assert _rows(db_path, "stat_index") == 1
+
+    def test_a_read_that_names_no_table_commits_everything(
+        self, index: CacheIndex, db_path: Path
+    ) -> None:
+        with index.deferring_writes():
+            index.record_stat_index(stat_key="s1", cache_key="k1")
+
+            assert index.cache_keys() == []
+            assert _rows(db_path, "stat_index") == 1
+
+    def test_a_write_that_names_no_table_is_committed_by_any_read(
+        self, index: CacheIndex, db_path: Path
+    ) -> None:
+        index.record_stat_index(stat_key="s1", cache_key="k1")
+        with index.deferring_writes():
+            index._write(ProjectionOp(sql="DELETE FROM stat_index", params=()))
+
+            assert index.entry("k1") is None
+            assert _rows(db_path, "stat_index") == 0
+
+    def test_a_held_entry_is_read_back(self, index: CacheIndex) -> None:
+        with index.deferring_writes():
+            index.record_entry(
+                cache_key="k1",
+                meta={"function": "pkg.produce", "version": 1, "source_hash": "src-1"},
+                artifact_ids={"out.txt": "a1"},
+                size_bytes=0,
+                run_id=None,
+            )
+
+            entry = index.entry("k1")
+            assert entry is not None
+            assert entry.artifact_ids == {"out.txt": "a1"}
+
+
+def test_cached_task_ends_wait_for_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits: list[int] = []
+    commit = StoreWriter._commit
+
+    def counting(self, store, batch) -> None:
+        commits.append(len(batch))
+        commit(self, store, batch)
+
+    monkeypatch.setattr(StoreWriter, "_commit", counting)
+    writer = StoreWriter(path=tmp_path / "ginkgo.db", run_id="run-1")
+    writer.start()
+    writer.put(stored_event(RunStarted(run_id="run-1", workflow="flow.py")))
+    writer.flush()
+    commits.clear()
+
+    # Put one at a time with the writer idle: each would be committed alone
+    # if a cached completion were treated as the end of running work.
+    for n in range(20):
+        task_id = f"task_{n:04d}"
+        writer.put(
+            stored_event(
+                GraphNodeRegistered(run_id="run-1", task_id=task_id, node_id=n, task_name="demo")
+            )
+        )
+        writer.put(
+            stored_event(
+                TaskCompleted(
+                    run_id="run-1", task_id=task_id, task_name="demo", attempt=1, status="cached"
+                )
+            )
+        )
+        time.sleep(0.001)
+    writer.close()
+
+    assert sum(commits) == 40
+    assert len(commits) < 10
