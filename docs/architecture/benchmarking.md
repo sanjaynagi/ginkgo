@@ -59,8 +59,15 @@ point is `pixi run benchmark-scale`, which runs `python -m benchmarks.scale.run`
   the next size down. Start-up cancels out of it, so a figure that holds
   steady across sizes is linear scaling and one that climbs is overhead
   growing with the graph.
-- Results go to `benchmarks/results/scale/`. CI runs two shapes at two small
-  sizes and reports them; nothing is gated yet.
+- `--max-growth R` turns the run into a gate. It fails when a task added over
+  the next size down cost more than `R` times what a task cost at that
+  smaller size, or when any run did not succeed. Both figures come from the
+  same machine minutes apart, so the gate holds on a slow or noisy runner
+  where a budget in milliseconds would not; the smaller size's figure
+  includes start-up, which only loosens it. It catches cost that grows with
+  the graph, not a uniform slowdown.
+- Results go to `benchmarks/results/scale/`. CI runs `fanout` and `pipeline`
+  at 1,000 and 4,000 tasks with `--max-growth 1.5` on every event.
 
 ### Scheduler loop timings
 
@@ -75,7 +82,6 @@ phase when the loop ends, so every run's `runs.timings` carries
 | `skip` | marking tasks blocked by an ignored failure |
 | `prepare` | resolving inputs and cache lookups for tasks whose dependencies finished, including completing cache hits |
 | `finalize` | completing tasks that were waiting on their dynamic children |
-| `ready_scan` | collecting the ready tasks and their footprints |
 | `select` | choosing which ready tasks to dispatch |
 | `dispatch` | starting the selected tasks |
 | `wait` | idle, waiting for work in flight |
