@@ -161,6 +161,18 @@ and work that makes many of them belongs on the thread that ran the task:
   scheduler thread finds each digest in the memo.
 - A pass's cache-index writes are held and committed together; see
   [Provenance Store](store.md).
+- Storing an output resolves and stats its path once; the hash memo, the
+  record's size and the materialization row all use that one stat. A file
+  the store already holds, bytes and row, is not written again.
+- `CacheStore.save` sizes an entry it has just published from the bytes it
+  wrote. An entry another run wrote is still measured from disk.
+- What cannot change during a run is worked out once: a module's resolved
+  file (`resolve_module_file`) and whether a task function is importable
+  (`TaskValidator.validate_task_importable`).
+
+With these in place the scheduler thread is idle for about a third of a
+32-job run of trivial shell tasks: what bounds such a run is how fast the
+runner threads can start subprocesses under the same lock.
 
 **Failure policy.** By default a failure its retries cannot absorb is fatal:
 the evaluator keeps it, stops preparing and dispatching new work, lets

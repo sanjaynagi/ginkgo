@@ -539,24 +539,28 @@ class CacheStore:
         artifact_ids = {path: record.artifact_id for path, record in records.items()}
 
         entry_dir = self._entry_dir(cache_key)
-        if entry_dir.exists() and not self._entry_readable(entry_dir):
+        entry_exists = entry_dir.exists()
+        if entry_exists and not self._entry_readable(entry_dir):
             # An unreadable entry would otherwise outlive every re-run.
             shutil.rmtree(entry_dir, ignore_errors=True)
-        if not entry_dir.exists():
+            entry_exists = entry_dir.exists()
+
+        # The bytes this call published, when it was the one to publish them.
+        published: bytes | None = None
+        if not entry_exists:
             temp_dir = Path(tempfile.mkdtemp(prefix=f"{cache_key}.tmp-", dir=self._root))
+            moved = False
             try:
-                (temp_dir / "output.json").write_text(
-                    json.dumps(
-                        encode_value(
-                            result, base_dir=temp_dir, artifact_store=self._artifact_store
-                        ),
-                        sort_keys=True,
-                    ),
-                    encoding="utf-8",
-                )
+                payload = json.dumps(
+                    encode_value(result, base_dir=temp_dir, artifact_store=self._artifact_store),
+                    sort_keys=True,
+                ).encode("utf-8")
+                (temp_dir / "output.json").write_bytes(payload)
 
                 try:
                     os.replace(temp_dir, entry_dir)
+                    moved = True
+                    published = payload
                 except OSError:
                     # A concurrent run published this entry first. Renaming a
                     # directory onto a non-empty one fails with ENOTEMPTY or
@@ -565,16 +569,21 @@ class CacheStore:
                     if not entry_dir.exists():
                         raise
             finally:
-                if temp_dir.exists():
+                if not moved and temp_dir.exists():
                     shutil.rmtree(temp_dir)
 
-        # Measured from disk rather than from what was just written, so a
+        # An entry this call did not write is measured from disk, so a
         # re-save over bytes another run wrote records their size, not zero.
         # A large value (a DataFrame's Parquet, say) lives in the artifact
         # store and is counted with the entry that names it.
-        output_path = entry_dir / "output.json"
-        size_bytes = output_path.stat().st_size if output_path.is_file() else 0
-        for artifact_id in self._value_artifact_ids(entry_dir=entry_dir):
+        if published is not None:
+            size_bytes = len(published)
+            value_artifact_ids = encoded_artifact_ids(json.loads(published))
+        else:
+            output_path = entry_dir / "output.json"
+            size_bytes = output_path.stat().st_size if output_path.is_file() else 0
+            value_artifact_ids = self._value_artifact_ids(entry_dir=entry_dir)
+        for artifact_id in value_artifact_ids:
             record = self._artifact_store.load_record(artifact_id=artifact_id)
             size_bytes += record.size if record is not None else 0
 

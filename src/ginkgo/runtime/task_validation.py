@@ -642,6 +642,8 @@ class TaskValidator:
     backend: ExecutionEnvironment | None = None
     secret_resolver: SecretResolver | None = None
     env_warnings: list[Exception] = field(default_factory=list, init=False)
+    # Functions already found importable; a fan-out validates one per call.
+    _importable: set[Any] = field(default_factory=set, init=False, repr=False)
 
     # Static graph validation -------------------------------------------------
 
@@ -818,6 +820,8 @@ class TaskValidator:
         from ginkgo.runtime.module_loader import load_module, resolve_module_file
 
         fn = task_def.fn
+        if fn in self._importable:
+            return
         if fn.__qualname__ != fn.__name__:
             raise TypeError(
                 f"{task_def.base_name} is not a top-level function. "
@@ -837,6 +841,7 @@ class TaskValidator:
                 f"{task_def.base_name} is not importable by module path. "
                 "Define tasks as plain module-level functions."
             )
+        self._importable.add(fn)
 
     def validate_process_safe_value(self, *, value: Any, label: str) -> None:
         """Reject values that are not supported across process and cache boundaries."""

@@ -135,7 +135,12 @@ class DirectIndex:
             with self._lock:
                 self._deferring -= 1
                 if self._deferring == 0:
-                    self.flush()
+                    try:
+                        self.flush()
+                    finally:
+                        # What a subclass remembered for the block ends with
+                        # it, even when nothing was held to commit.
+                        self._on_flush()
 
     def flush(self) -> None:
         """Commit the held writes, in the order they were made."""
