@@ -68,16 +68,8 @@ h1#_top {
 	border-top: 2px solid var(--sl-color-accent);
 }
 
-/* The header carries the home page's wordmark: the leaf, then "ginkgo". */
-.site-title {
-	font-family: var(--ginkgo-display);
-	font-weight: 300;
-	font-size: 1.6rem;
-	letter-spacing: 0.01em;
-	text-transform: lowercase;
-	color: var(--sl-color-white);
-}
-.site-title img { height: 1.7rem; }
+/* The header carries the full ginkgo wordmark, light or dark to suit the theme. */
+.site-title img { height: 2.6rem; }
 
 /* Code in a heading reads as part of the heading, not as a box. */
 .sl-markdown-content :is(h1, h2, h3, h4) code {

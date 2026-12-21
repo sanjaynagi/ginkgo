@@ -13,7 +13,11 @@ export default defineConfig({
 		starlight({
 			title: 'Ginkgo',
 			description: 'Scientific workflows written in plain Python, with graphs that grow as they run.',
-			logo: { src: './src/assets/ginkgo-leaf.png' },
+			logo: {
+				light: './src/assets/ginkgo-logo-light.png',
+				dark: './src/assets/ginkgo-logo-dark.png',
+				replacesTitle: true,
+			},
 			favicon: '/_static/favicon.png',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/sanjaynagi/ginkgo' }],
 			customCss: ['./src/styles/ginkgo.css'],
