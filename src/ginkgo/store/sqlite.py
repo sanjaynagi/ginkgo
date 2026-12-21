@@ -8,7 +8,9 @@ lock or racing the writer's schema creation.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -46,6 +48,22 @@ _APPEND_EVENT = """
 INSERT INTO events (run_id, ts, type, v, task_id, attempt, cache_key, payload)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 """
+
+
+_WRITERS_TURN: dict[str, threading.Lock] = {}
+_WRITERS_TURN_GUARD = threading.Lock()
+
+
+def _writers_turn(path: Path) -> threading.Lock | None:
+    """Return the lock this process's writers to *path* take turns on.
+
+    A private in-memory database has one connection and needs none.
+    """
+    if path == MEMORY:
+        return None
+    key = os.path.abspath(path)
+    with _WRITERS_TURN_GUARD:
+        return _WRITERS_TURN.setdefault(key, threading.Lock())
 
 
 class SqliteStore:
@@ -206,22 +224,32 @@ class SqliteStore:
                 f"A transaction is already open on the provenance store at {self._path}; "
                 "transactions do not nest."
             )
+        # Writers in this process queue on a lock of their own first. Left to
+        # SQLite, a second connection finding the database locked sleeps and
+        # retries, in steps far longer than the commit it is waiting for.
+        turn = _writers_turn(self._path)
+        if turn is not None and not turn.acquire(timeout=BUSY_TIMEOUT_MS / 1000):
+            raise StoreLockedError(path=self._path, timeout_ms=BUSY_TIMEOUT_MS)
         try:
-            self._connection.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as exc:
-            raise self._locked_or(exc) from exc
-        try:
-            yield
-        except BaseException:
-            self._rollback()
-            raise
-        try:
-            self._connection.execute("COMMIT")
-        except sqlite3.OperationalError as exc:
-            # Without this the connection stays inside the failed transaction,
-            # and every later transaction() on it fails as a nested one.
-            self._rollback()
-            raise self._locked_or(exc) from exc
+            try:
+                self._connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                raise self._locked_or(exc) from exc
+            try:
+                yield
+            except BaseException:
+                self._rollback()
+                raise
+            try:
+                self._connection.execute("COMMIT")
+            except sqlite3.OperationalError as exc:
+                # Without this the connection stays inside the failed transaction,
+                # and every later transaction() on it fails as a nested one.
+                self._rollback()
+                raise self._locked_or(exc) from exc
+        finally:
+            if turn is not None:
+                turn.release()
 
     def append(self, events: Iterable[StoredEvent]) -> None:
         """Append *events* to the ledger, in the order given.

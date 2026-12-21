@@ -7,7 +7,14 @@ the code that owns the fact, at the moment it becomes true — because a cache
 save has to be visible to the ``load`` that may follow it microseconds later.
 
 A direct index is therefore a small thing: an open store, a lock so the
-evaluator's threads can share one connection, and a transaction helper. Opening
+evaluator's threads can share one connection, and a transaction helper.
+
+Every write is its own transaction unless the caller is inside
+:meth:`DirectIndex.deferring_writes`. There, writes are held in memory and
+committed together when the block ends, and a read commits them first, so
+the index never answers without what it was told. A scheduler handling many
+finished tasks in one pass then takes the database's write lock once, not
+several times per task. Opening
 one is a decision — to write (:meth:`open`), to read (:meth:`for_reading`), or
 to keep the rows to this process (:meth:`in_memory`) — because the first of
 those creates a database and its schema. Constructing one never does.
@@ -16,6 +23,8 @@ those creates a database and its schema. Constructing one never does.
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Self, Sequence
 
@@ -23,6 +32,9 @@ from ginkgo.store.protocol import ProjectionOp, ProvenanceStore
 from ginkgo.store.sqlite import MEMORY, open_store
 
 __all__ = ["DirectIndex"]
+
+_MAX_HELD_OPS = 4096
+"""Held writes are committed once there are this many, however long the block."""
 
 
 class DirectIndex:
@@ -37,6 +49,10 @@ class DirectIndex:
     def __init__(self, *, store: ProvenanceStore) -> None:
         self._store = store
         self._lock = threading.RLock()
+        self._deferring = 0
+        self._held: list[ProjectionOp] = []
+        # Whether a held write changes what some read would return.
+        self._held_is_readable = False
 
     @classmethod
     def open(cls, *, path: Path, readonly: bool = False) -> Self:
@@ -84,11 +100,13 @@ class DirectIndex:
         return self._store
 
     def close(self) -> None:
-        """Release the connection.
+        """Commit any held writes and release the connection.
 
         Safe to call more than once.
         """
-        self._store.close()
+        with self._lock:
+            self.flush()
+            self._store.close()
 
     def __enter__(self) -> Self:
         return self
@@ -96,12 +114,79 @@ class DirectIndex:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
-    def _query(self, sql: str, params: Sequence[Any] = ()) -> list[Any]:
-        """Run one read under the index's lock."""
+    @contextmanager
+    def deferring_writes(self) -> Iterator[None]:
+        """Hold the writes made inside the block and commit them together.
+
+        Nothing is lost to a reader of this index: a read commits what is
+        held before it runs. Another connection sees the writes when the
+        block ends. A process that dies inside the block loses the writes
+        still held, exactly as it would lose one it had not reached yet.
+
+        Blocks nest; the writes are committed when the outermost ends,
+        whether or not it raised. Writes from every thread sharing the index
+        are held while any block is open.
+        """
         with self._lock:
+            self._deferring += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._deferring -= 1
+                if self._deferring == 0:
+                    self.flush()
+
+    def flush(self) -> None:
+        """Commit the held writes, in the order they were made."""
+        with self._lock:
+            if not self._held:
+                return
+            ops, self._held, self._held_is_readable = self._held, [], False
+            try:
+                with self._store.transaction():
+                    self._store.apply(ops)
+            finally:
+                self._on_flush()
+
+    def _on_flush(self) -> None:
+        """Called once the held writes have left memory, committed or not."""
+
+    def _query(
+        self, sql: str, params: Sequence[Any] = (), *, sees_held_writes: bool = False
+    ) -> list[Any]:
+        """Run one read under the index's lock.
+
+        Parameters
+        ----------
+        sees_held_writes : bool
+            The caller has already accounted for the held writes that could
+            change this read's answer, so they need not be committed first.
+        """
+        with self._lock:
+            if self._held_is_readable and not sees_held_writes:
+                self.flush()
             return self._store.query(sql, params)
 
-    def _write(self, *ops: ProjectionOp) -> None:
-        """Run *ops* in one transaction, holding the index's lock."""
-        with self._lock, self._store.transaction():
-            self._store.apply(ops)
+    def _write(self, *ops: ProjectionOp, read_back: bool = True) -> None:
+        """Run *ops* in one transaction, or hold them if writes are deferred.
+
+        Parameters
+        ----------
+        read_back : bool
+            Whether any read through this index could return what *ops*
+            write. ``False`` for a write nothing here reads, a hit counter
+            say: it is then held until the block ends, and no read commits
+            it early.
+        """
+        with self._lock:
+            # A read-only store refuses the write; let it do so now.
+            if not self._deferring or self._store.readonly:
+                self.flush()
+                with self._store.transaction():
+                    self._store.apply(ops)
+                return
+            self._held.extend(ops)
+            self._held_is_readable = self._held_is_readable or read_back
+            if len(self._held) >= _MAX_HELD_OPS:
+                self.flush()

@@ -8,8 +8,11 @@ themselves.
 
 Batching is what keeps the hot path cheap — a batch becomes one transaction —
 and it is bounded three ways so nothing waits long to become durable: a
-terminal event commits immediately, and otherwise a batch closes at 256 events
-or 50 milliseconds, whichever comes first.
+batch holding a terminal event commits as soon as no further event is already
+queued behind it, and otherwise a batch closes at 256 events or 50
+milliseconds, whichever comes first. A run with little going on therefore
+commits each task's end at once, and a run whose tasks finish faster than
+they can be written commits them many at a time.
 
 A failed write is not survivable: provenance the run cannot record is
 provenance nobody can reconstruct. The exception is kept and re-raised on the
@@ -164,8 +167,14 @@ class StoreWriter:
     def _loop(self, store: ProvenanceStore) -> None:
         pending: list[StoredEvent] = []
         deadline: float | None = None
+        # A terminal event is in the batch: commit as soon as nothing more is
+        # already waiting to join it.
+        urgent = False
         while True:
-            timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if urgent:
+                timeout = 0.0
+            else:
+                timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
             try:
                 item = self._queue.get(timeout=timeout)
             except queue.Empty:
@@ -175,14 +184,15 @@ class StoreWriter:
                 pending.append(item)
                 if deadline is None:
                     deadline = time.monotonic() + MAX_BATCH_SECONDS
-                if item.type in TERMINAL_EVENTS or len(pending) >= MAX_BATCH_EVENTS:
+                urgent = urgent or item.type in TERMINAL_EVENTS
+                if len(pending) >= MAX_BATCH_EVENTS or time.monotonic() >= deadline:
                     self._commit(store, pending)
-                    pending, deadline = [], None
+                    pending, deadline, urgent = [], None, False
                 continue
 
             if pending:
                 self._commit(store, pending)
-                pending, deadline = [], None
+                pending, deadline, urgent = [], None, False
             if isinstance(item, _Flush):
                 # Held while it is being served, so a thread that dies here
                 # still releases the caller waiting on it.

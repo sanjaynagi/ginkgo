@@ -23,6 +23,7 @@ construction.
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -161,6 +162,14 @@ class CacheIndex(DirectIndex):
     def __init__(self, *, store: ProvenanceStore, **shared: Any) -> None:
         super().__init__(store=store, **shared)
         self._seen_digests: set[tuple[str, str]] = set()
+        # The digests and artifacts among the held writes, so the two lookups
+        # a task's completion makes can be answered without committing them.
+        self._held_digests: dict[tuple[str, str], str] = {}
+        self._held_artifacts: dict[str, ArtifactRecord] = {}
+
+    def _on_flush(self) -> None:
+        self._held_digests.clear()
+        self._held_artifacts.clear()
 
     def close(self) -> None:
         """Flush what was deferred and release the connection.
@@ -315,7 +324,9 @@ class CacheIndex(DirectIndex):
                 sql="UPDATE cache_entries SET hit_count = hit_count + 1, last_hit_at = ? "
                 "WHERE cache_key = ?",
                 params=(at or now_iso(), cache_key),
-            )
+            ),
+            # No read through the index returns either column.
+            read_back=False,
         )
 
     def forget_entries(self, cache_keys: Sequence[str]) -> None:
@@ -342,29 +353,48 @@ class CacheIndex(DirectIndex):
         describes the same bytes; the row is updated rather than ignored so
         that a publisher filling in ``remote_uri`` is not silently dropped.
         """
-        self._write(
-            ProjectionOp(
-                sql=_INSERT_ARTIFACT,
-                params=(
-                    record.artifact_id,
-                    record.kind,
-                    record.digest_algorithm,
-                    record.digest_hex,
-                    record.extension,
-                    record.size,
-                    record.created_at,
-                    record.storage_backend,
-                    record.remote_uri,
-                ),
+        with self._lock:
+            prior = self.artifact(record.artifact_id) if self._deferring else None
+            self._write(
+                ProjectionOp(
+                    sql=_INSERT_ARTIFACT,
+                    params=(
+                        record.artifact_id,
+                        record.kind,
+                        record.digest_algorithm,
+                        record.digest_hex,
+                        record.extension,
+                        record.size,
+                        record.created_at,
+                        record.storage_backend,
+                        record.remote_uri,
+                    ),
+                )
             )
-        )
+            if self._held:
+                # What a read of the row will return once this is committed:
+                # the upsert keeps the first created_at and a known remote_uri.
+                self._held_artifacts[record.artifact_id] = (
+                    record
+                    if prior is None
+                    else replace(
+                        record,
+                        created_at=prior.created_at,
+                        remote_uri=record.remote_uri or prior.remote_uri,
+                    )
+                )
 
     def artifact(self, artifact_id: str) -> ArtifactRecord | None:
         """Return one artifact record, or ``None`` when the index has no such row."""
-        rows = self._query(
-            f"SELECT {_ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_id = ?",  # noqa: S608
-            (artifact_id,),
-        )
+        with self._lock:
+            held = self._held_artifacts.get(artifact_id)
+            if held is not None:
+                return held
+            rows = self._query(
+                f"SELECT {_ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_id = ?",  # noqa: S608
+                (artifact_id,),
+                sees_held_writes=True,
+            )
         if not rows:
             return None
         row = rows[0]
@@ -387,12 +417,18 @@ class CacheIndex(DirectIndex):
 
     def forget_artifact(self, artifact_id: str) -> None:
         """Drop one artifact's row, and any materialization pointing at it."""
-        self._write(
-            ProjectionOp(sql="DELETE FROM artifacts WHERE artifact_id = ?", params=(artifact_id,)),
-            ProjectionOp(
-                sql="DELETE FROM materializations WHERE artifact_id = ?", params=(artifact_id,)
-            ),
-        )
+        with self._lock:
+            self._write(
+                ProjectionOp(
+                    sql="DELETE FROM artifacts WHERE artifact_id = ?", params=(artifact_id,)
+                ),
+                ProjectionOp(
+                    sql="DELETE FROM materializations WHERE artifact_id = ?",
+                    params=(artifact_id,),
+                ),
+            )
+            # A held artifact must not outlive the row's removal.
+            self.flush()
 
     # -- stat index ----------------------------------------------------------
 
@@ -535,9 +571,13 @@ class CacheIndex(DirectIndex):
             been hashed before.
         """
         with self._lock:
+            held = self._held_digests.get((kind, fingerprint))
+            if held is not None:
+                return held
             rows = self._query(
                 "SELECT digest FROM digest_memo WHERE kind = ? AND fingerprint = ?",
                 (kind, fingerprint),
+                sees_held_writes=True,
             )
             if not rows:
                 return None
@@ -546,14 +586,17 @@ class CacheIndex(DirectIndex):
 
     def record_digest(self, *, kind: str, fingerprint: str, digest: str) -> None:
         """Remember the digest of content with this stat identity."""
-        self._write(
-            ProjectionOp(
-                sql="INSERT INTO digest_memo (kind, fingerprint, digest, last_seen) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT (kind, fingerprint) DO UPDATE SET "
-                "digest=excluded.digest, last_seen=excluded.last_seen",
-                params=(kind, fingerprint, digest, now_iso()),
+        with self._lock:
+            self._write(
+                ProjectionOp(
+                    sql="INSERT INTO digest_memo (kind, fingerprint, digest, last_seen) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT (kind, fingerprint) DO UPDATE SET "
+                    "digest=excluded.digest, last_seen=excluded.last_seen",
+                    params=(kind, fingerprint, digest, now_iso()),
+                )
             )
-        )
+            if self._held:
+                self._held_digests[(kind, fingerprint)] = digest
 
     # -- internals -----------------------------------------------------------
 

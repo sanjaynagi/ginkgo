@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, get_args, get_origin
@@ -768,18 +769,47 @@ class CacheStore:
         dict[str, ArtifactRecord]
             Mapping from output path strings to the records stored for them.
         """
-        records: dict[str, ArtifactRecord] = {}
+        return {
+            str(path): self._artifact_store.store(src_path=path)
+            for path in self._output_paths(
+                result=result, task_def=task_def, resolved_args=resolved_args
+            )
+        }
+
+    def warm_output_hashes(
+        self, *, result: Any, task_def: TaskDef, resolved_args: dict[str, Any]
+    ) -> None:
+        """Hash a finished task's file outputs ahead of :meth:`save`.
+
+        For the thread that ran the task to call. :meth:`save` runs on the
+        scheduler thread, where every file-system call competes with the
+        run's other threads for the interpreter; a digest already in the
+        memo costs it a stat. Nothing is stored and nothing is reported: a
+        path that cannot be read is left for validation and ``save`` to name.
+        """
+        if self.hash_memo is None:
+            return
+        try:
+            for path in self._output_paths(
+                result=result, task_def=task_def, resolved_args=resolved_args
+            ):
+                if path.is_file():
+                    self.hash_memo.hash_file(path)
+        except (OSError, TypeError, ValueError):
+            return
+
+    def _output_paths(
+        self, *, result: Any, task_def: TaskDef, resolved_args: dict[str, Any]
+    ) -> Iterator[Path]:
+        """Yield the existing file and folder outputs a task returned or declared."""
         if not isinstance(result, DynamicTemplate):
-            self._collect_output_artifacts(
-                annotation=task_def.effective_return_annotation,
-                value=result,
-                records=records,
+            yield from self._returned_output_paths(
+                annotation=task_def.effective_return_annotation, value=result
             )
         for _, path, kind in declared_output_paths(task_def=task_def, resolved_args=resolved_args):
-            self._collect_output_artifacts(
-                annotation=file if kind == "file" else folder, value=path, records=records
+            yield from self._returned_output_paths(
+                annotation=file if kind == "file" else folder, value=path
             )
-        return records
 
     def _publish_artifacts(self, records: dict[str, ArtifactRecord]) -> dict[str, ArtifactRecord]:
         """Publish stored artifacts to the remote store.
@@ -808,14 +838,8 @@ class CacheStore:
             published[path] = updated
         return published
 
-    def _collect_output_artifacts(
-        self,
-        *,
-        annotation: Any,
-        value: Any,
-        records: dict[str, ArtifactRecord],
-    ) -> None:
-        """Recursively walk a result value and store file/folder outputs."""
+    def _returned_output_paths(self, *, annotation: Any, value: Any) -> Iterator[Path]:
+        """Recursively walk a result value, yielding its existing file/folder outputs."""
         # An absent optional output has nothing to store.
         annotation, _ = unwrap_optional_annotation(annotation)
         if value is None:
@@ -826,20 +850,12 @@ class CacheStore:
             for item_annotation, item in pair_elements_with_annotations(
                 annotation=annotation, value=value
             ):
-                self._collect_output_artifacts(
-                    annotation=item_annotation,
-                    value=item,
-                    records=records,
-                )
+                yield from self._returned_output_paths(annotation=item_annotation, value=item)
             return
 
         if isinstance(value, list | tuple):
             for item in value:
-                self._collect_output_artifacts(
-                    annotation=annotation,
-                    value=item,
-                    records=records,
-                )
+                yield from self._returned_output_paths(annotation=annotation, value=item)
             return
 
         # A link is stored by what it points at. A remote task's returned
@@ -848,13 +864,13 @@ class CacheStore:
         if annotation is file or isinstance(value, file):
             path = Path(str(value))
             if path.is_file():
-                records[str(path)] = self._artifact_store.store(src_path=path)
+                yield path
             return
 
         if annotation is folder or isinstance(value, folder):
             path = Path(str(value))
             if path.is_dir():
-                records[str(path)] = self._artifact_store.store(src_path=path)
+                yield path
             return
 
     def _entry_dir(self, cache_key: str) -> Path:

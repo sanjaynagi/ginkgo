@@ -657,10 +657,15 @@ class ConcurrentEvaluator:
                             self._promote_due_retries()
                         with timings.phase("skip"):
                             self._skip_blocked_nodes()
-                        with timings.phase("prepare"):
+                        # Each pass's cache-index writes are committed
+                        # together, before anything the pass readied starts.
+                        with timings.phase("prepare"), self._cache_index.deferring_writes():
                             self._prepare_pending_nodes()
                         if self._failure is None:
-                            with timings.phase("finalize"):
+                            with (
+                                timings.phase("finalize"),
+                                self._cache_index.deferring_writes(),
+                            ):
                                 self._finalize_dynamic_nodes()
 
                     # A preparation failure stops the run here: nothing it
@@ -689,7 +694,7 @@ class ConcurrentEvaluator:
                                     _SIGNAL_POLL_SECONDS,
                                 ),
                             )
-                        with timings.phase("complete"):
+                        with timings.phase("complete"), self._cache_index.deferring_writes():
                             self._consume_completed_futures(done)
                         continue
 
@@ -1183,6 +1188,19 @@ class ConcurrentEvaluator:
         self._record_input_digests(node=node, digests=completed_value.digests)
         self._validator.validate_inputs(task_def=node.task_def, resolved_args=node.resolved_args)
         self._start_task_execution(node=node)
+
+    def _run_directive(self, *, runner: Any, node: NodeRun, directive: Any) -> Any:
+        """Run a directive on a runner thread, and hash what it wrote there.
+
+        The scheduler thread stores the outputs when it completes the node;
+        hashing them here leaves it a memo lookup.
+        """
+        value = runner.run(node=node, directive=directive)
+        assert node.resolved_args is not None
+        self._cache_store.warm_output_hashes(
+            result=value, task_def=node.task_def, resolved_args=node.resolved_args
+        )
+        return value
 
     def _on_runner_done(self, *, node: NodeRun, completed_value: Any) -> None:
         """Handle the result of a directive a task runner executed."""
@@ -2489,7 +2507,9 @@ class ConcurrentEvaluator:
             assert self._executors is not None
             runner = self._runner_for(kind)
             node.state = "running_shell"
-            future = self._executors.shell.submit(runner.run, node=node, directive=completed_value)
+            future = self._executors.shell.submit(
+                self._run_directive, runner=runner, node=node, directive=completed_value
+            )
             self._track(future, node=node, on_done=self._on_runner_done)
             return
 

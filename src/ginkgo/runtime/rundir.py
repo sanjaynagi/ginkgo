@@ -380,10 +380,15 @@ def write_atomic(text: str, *, path: Path) -> Path:
     return path
 
 
+# libyaml's dumper writes the same document several times faster, which is
+# most of what a large run spends after its last task.
+_MANIFEST_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+
 def manifest_text(manifest: dict[str, Any]) -> str:
     """Return the YAML text of a run's exported manifest.
 
     The format itself, so a manifest printed to a terminal and a manifest on
     disk are the same document.
     """
-    return yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False)
+    return yaml.dump(manifest, Dumper=_MANIFEST_DUMPER, sort_keys=False, default_flow_style=False)
