@@ -10,7 +10,7 @@ state beside it, while ``inspect``, ``secrets`` and ``doctor`` use one alone.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -107,6 +107,27 @@ class TaskNode:
         return self.display_label or self.task_def.base_name
 
 
+_WALK_DONE = object()
+
+
+@dataclass(kw_only=True)
+class _Walk:
+    """One level of the registration walk: the values still to visit.
+
+    For a task expression's arguments, :attr:`expr` and :attr:`node_id` name
+    the node being built and :attr:`dependents` is where its id goes once it
+    is added. For a plain container they are unset, and :attr:`found` is the
+    enclosing level's.
+    """
+
+    items: Iterator[Any]
+    found: set[int]
+    """Where the node ids this level's values refer to are collected."""
+    expr: Expr | None = None
+    node_id: int | None = None
+    dependents: set[int] = field(default_factory=set)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Registration:
     """What one :meth:`TaskGraph.register` call added.
@@ -121,6 +142,8 @@ class Registration:
 
     dependency_ids: set[int]
     new_node_ids: list[int]
+    rewired_node_ids: frozenset[int] = frozenset()
+    """Nodes registered earlier that this call gave a new inferred dependency."""
 
 
 @dataclass(kw_only=True)
@@ -135,6 +158,8 @@ class TaskGraph:
     new_node_ids: list[int] = field(default_factory=list)
     """The nodes the latest :meth:`register` call added, in registration
     order, kept when it raised."""
+    dependents: dict[int, set[int]] = field(default_factory=dict, repr=False)
+    """Node id -> the nodes that list it in ``dependency_ids``; the edges reversed."""
     _expr_nodes: dict[int, int] = field(default_factory=dict, repr=False)
     _path_index: PathIndex = field(default_factory=PathIndex, repr=False)
     """Literal produced and consumed paths across every registration, so a
@@ -148,6 +173,8 @@ class TaskGraph:
     _sibling_label_parts: dict[int, tuple[str, ...]] = field(default_factory=dict, repr=False)
     """Expression id -> label parts of a plain call gathered in a list with
     other calls of its task, held until the call registers."""
+    _rewired_node_ids: set[int] = field(default_factory=set, repr=False)
+    """Nodes the latest :meth:`register` call gave an inferred dependency."""
 
     @classmethod
     def build(cls, value: Any) -> TaskGraph:
@@ -191,6 +218,7 @@ class TaskGraph:
             If a partial call reaches the graph.
         """
         self.new_node_ids = []
+        self._rewired_node_ids = set()
         dependency_ids = self._register_value(value)
         new_node_ids = list(self.new_node_ids)
         self._infer_edges(
@@ -198,7 +226,11 @@ class TaskGraph:
             expanding_node_id=expanding_node_id,
             node_state=node_state,
         )
-        return Registration(dependency_ids=dependency_ids, new_node_ids=new_node_ids)
+        return Registration(
+            dependency_ids=dependency_ids,
+            new_node_ids=new_node_ids,
+            rewired_node_ids=frozenset(self._rewired_node_ids - set(new_node_ids)),
+        )
 
     @property
     def dynamic_parent_ids(self) -> Mapping[int, int]:
@@ -247,81 +279,95 @@ class TaskGraph:
 
     # Registration ------------------------------------------------------------
 
-    def _register_value(
-        self,
-        value: Any,
-        *,
-        expr_stack: tuple[int, ...] = (),
-        task_path: tuple[str, ...] = (),
-    ) -> set[int]:
-        """Register all task nodes reachable from a nested value."""
-        if isinstance(value, (OutputIndex, OutputName)):
-            return self._register_value(value.expr, expr_stack=expr_stack, task_path=task_path)
+    def _register_value(self, value: Any) -> set[int]:
+        """Register all task nodes reachable from a nested value.
 
-        if isinstance(value, Expr):
-            return {self._register_expr(value, expr_stack=expr_stack, task_path=task_path)}
+        Walks depth first with its own stack, so a chain of tasks as long as
+        the graph is deep cannot exhaust the interpreter's recursion limit.
+        A node takes its id when it is first reached and is added once its
+        arguments are done, exactly as a recursive walk would.
 
-        # Only a fan-out may complete a partial call; one reached here would
-        # otherwise run nothing (as the root) or reach a worker as a value.
-        if isinstance(value, PartialCall):
-            consumer = task_path[-1].rsplit(".", 1)[-1] if task_path else None
-            raise IncompleteCallError(partial_call=value, consumer=consumer)
-
-        items: Iterable[Any]
-        if isinstance(value, ExprList | list | tuple):
-            items = value
-            self._label_sibling_calls(calls=[item for item in value if isinstance(item, Expr)])
-        elif isinstance(value, dict):
-            items = (item for pair in value.items() for item in pair)
-        else:
-            return set()
+        Returns
+        -------
+        set[int]
+            The nodes *value* refers to directly.
+        """
         dependencies: set[int] = set()
-        for item in items:
-            dependencies |= self._register_value(item, expr_stack=expr_stack, task_path=task_path)
+        stack = [_Walk(items=iter((value,)), found=dependencies)]
+        # The task expressions being registered, outermost first: a cycle is
+        # an expression reached again while it is still open.
+        open_exprs: dict[int, str] = {}
+        while stack:
+            walk = stack[-1]
+            item = next(walk.items, _WALK_DONE)
+            if item is _WALK_DONE:
+                stack.pop()
+                if walk.expr is not None:
+                    del open_exprs[id(walk.expr)]
+                    walk.dependents.add(self._add_node(walk=walk))
+                continue
+
+            while isinstance(item, (OutputIndex, OutputName)):
+                item = item.expr
+
+            if isinstance(item, Expr):
+                expr_id = id(item)
+                if expr_id in open_exprs:
+                    names = list(open_exprs.values())
+                    cycle_start = list(open_exprs).index(expr_id)
+                    raise CycleError([*names[cycle_start:], item.task_def.base_name])
+                if expr_id in self._expr_nodes:
+                    walk.found.add(self._expr_nodes[expr_id])
+                    continue
+                _validate_task_kind(task_def=item.task_def)
+                # The id is taken before the arguments are walked, so a node's
+                # arguments take later ids; its label after, so an ordinal
+                # follows dependency order and the first of a chain to run has
+                # the bare name.
+                node_id = self.next_node_id
+                self.next_node_id += 1
+                open_exprs[expr_id] = item.task_def.base_name
+                stack.append(
+                    _Walk(
+                        items=iter(item.args.values()),
+                        found=set(),
+                        expr=item,
+                        node_id=node_id,
+                        dependents=walk.found,
+                    )
+                )
+            elif isinstance(item, PartialCall):
+                # Only a fan-out may complete a partial call; one reached here
+                # would otherwise run nothing (as the root) or reach a worker
+                # as a value.
+                consumer = next(reversed(open_exprs.values()), None)
+                if consumer is not None:
+                    consumer = consumer.rsplit(".", 1)[-1]
+                raise IncompleteCallError(partial_call=item, consumer=consumer)
+            elif isinstance(item, ExprList | list | tuple):
+                self._label_sibling_calls(calls=[each for each in item if isinstance(each, Expr)])
+                stack.append(_Walk(items=iter(item), found=walk.found))
+            elif isinstance(item, dict):
+                pairs = (each for pair in item.items() for each in pair)
+                stack.append(_Walk(items=pairs, found=walk.found))
         return dependencies
 
-    def _register_expr(
-        self,
-        expr: Expr,
-        *,
-        expr_stack: tuple[int, ...],
-        task_path: tuple[str, ...],
-    ) -> int:
-        """Register a task expression node once per object identity."""
-        expr_id = id(expr)
-        if expr_id in expr_stack:
-            cycle_start = expr_stack.index(expr_id)
-            cycle = list(task_path[cycle_start:]) + [expr.task_def.base_name]
-            raise CycleError(cycle)
-
-        if expr_id in self._expr_nodes:
-            return self._expr_nodes[expr_id]
-        _validate_task_kind(task_def=expr.task_def)
-
-        # The id is taken before the arguments are walked, so a node's
-        # arguments take later ids; its label after, so an ordinal follows
-        # dependency order and the first of a chain to run has the bare name.
-        node_id = self.next_node_id
-        self.next_node_id += 1
-
-        next_expr_stack = (*expr_stack, expr_id)
-        next_task_path = (*task_path, expr.task_def.base_name)
-        dependency_ids: set[int] = set()
-        for value in expr.args.values():
-            dependency_ids |= self._register_value(
-                value, expr_stack=next_expr_stack, task_path=next_task_path
-            )
+    def _add_node(self, *, walk: _Walk) -> int:
+        """Add the node for a task expression whose arguments are all registered."""
+        assert walk.expr is not None and walk.node_id is not None
         # Added after its arguments, so nodes stay in dependency order and a
         # scheduler pass over them resolves a whole cached chain at once.
-        self.nodes[node_id] = TaskNode(
-            node_id=node_id,
-            expr=expr,
-            dependency_ids=frozenset(dependency_ids),
-            display_label=self._next_display_label(expr=expr),
+        self.nodes[walk.node_id] = TaskNode(
+            node_id=walk.node_id,
+            expr=walk.expr,
+            dependency_ids=frozenset(walk.found),
+            display_label=self._next_display_label(expr=walk.expr),
         )
-        self._expr_nodes[expr_id] = node_id
-        self.new_node_ids.append(node_id)
-        return node_id
+        for dependency_id in walk.found:
+            self.dependents.setdefault(dependency_id, set()).add(walk.node_id)
+        self._expr_nodes[id(walk.expr)] = walk.node_id
+        self.new_node_ids.append(walk.node_id)
+        return walk.node_id
 
     def _next_display_label(self, *, expr: Expr) -> str | None:
         """Return the display label for the node being registered for *expr*.
@@ -538,6 +584,9 @@ class TaskGraph:
             return False
         node.dependency_ids |= producer_ids
         node.inferred_dependency_ids |= producer_ids
+        for producer_id in producer_ids:
+            self.dependents.setdefault(producer_id, set()).add(node_id)
+        self._rewired_node_ids.add(node_id)
         return True
 
     def _find_cycle(self) -> list[int] | None:

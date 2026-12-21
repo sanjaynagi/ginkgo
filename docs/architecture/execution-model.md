@@ -118,6 +118,34 @@ The current evaluator is concurrent and futures-based:
 
 The scheduler performs explicit cycle detection when registering expressions.
 
+**Finding the loop's work.** The loop does not scan the nodes to find what is
+due. `WaitIndex` (`runtime/wait_index.py`) is told about every change and
+answers from what changed:
+
+- `NodeRun.state` is a property; setting it calls the index, so no transition
+  can be missed, wherever it is made.
+- `TaskGraph` keeps `dependents`, the edges reversed, and a registration
+  reports the earlier nodes it gave a new inferred edge
+  (`Registration.rewired_node_ids`), which the index recounts.
+- A node that completes counts itself off each dependent's unmet
+  dependencies; a pending node that reaches zero is offered for preparation,
+  earliest-registered first. A node waiting on the tasks its body returned is
+  counted the same way and offered for finalizing.
+- A node that fails or is skipped queues its dependents, and the skip sweep
+  looks only at those.
+- Ready and retry-waiting nodes are kept as sets.
+
+The counters are hints. A node the index offers is checked against its
+dependencies' actual states before the loop acts, so a counter that runs low
+costs one recount. A counter that ran high would hide work, so before the
+loop declares a deadlock it scans every node, and rebuilds the index if the
+scan finds anything. Setting `GINKGO_SCHEDULER_SELF_CHECK` compares the index
+with a full scan on every cycle and raises on a difference; the test suite
+runs with it set.
+
+Registration walks the expressions with its own stack, not recursion, so the
+depth of a chain of tasks is not limited by the interpreter's recursion limit.
+
 **Failure policy.** By default a failure its retries cannot absorb is fatal:
 the evaluator keeps it, stops preparing and dispatching new work, lets
 in-flight tasks drain, and re-raises it. `ginkgo run` reports it and exits 1.

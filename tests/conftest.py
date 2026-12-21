@@ -1,6 +1,7 @@
 """Shared fixtures for ginkgo tests."""
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,11 @@ from ginkgo.runtime.events import (
     TaskStarted,
 )
 from tests.remote_fakes import RemoteRoundTrip, set_up_round_trip
+
+
+# Every scheduler cycle in the suite checks its wait index against a scan of
+# every node, in this process and in the runs tests start as subprocesses.
+os.environ.setdefault("GINKGO_SCHEDULER_SELF_CHECK", "1")
 
 
 @dataclass(frozen=True)

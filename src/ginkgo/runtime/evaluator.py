@@ -76,6 +76,7 @@ from ginkgo.runtime.events import (
 )
 from ginkgo.runtime.log_drain import LogDrain
 from ginkgo.runtime.loop_timings import LoopTimings
+from ginkgo.runtime.wait_index import WaitIndex
 from ginkgo.runtime.module_loader import resolve_module_file
 from ginkgo.runtime.event_values import render_value
 from ginkgo.runtime.rundir import RunDir, attempt_log_header
@@ -263,6 +264,10 @@ _SIGNAL_POLL_SECONDS = 0.5
 _IN_FLIGHT_NODE_STATES = frozenset({"staging", "running", "running_shell"})
 """Node states held by work the scheduler has already handed to an executor."""
 
+_SELF_CHECK_ENV = "GINKGO_SCHEDULER_SELF_CHECK"
+"""Set to compare the wait index with a scan of every node on each scheduler
+cycle. Far too slow for real runs; the test suite turns it on."""
+
 
 @dataclass(kw_only=True)
 class NodeRun:
@@ -275,7 +280,6 @@ class NodeRun:
     """
 
     node: TaskNode
-    state: _NodeState = "pending"
     resolved_args: dict[str, Any] | None = None
     execution_args: dict[str, Any] | None = None
     cache_key: str | None = None
@@ -318,6 +322,21 @@ class NodeRun:
     """The classified failure of the attempt a scheduled retry follows."""
     planned: dict[str, Any] | None = None
     """The ``TaskPlanned`` fields last emitted for this attempt; cleared on retry."""
+    on_state_change: Callable[[NodeRun, _NodeState], None] | None = field(default=None, repr=False)
+    """Called with the node and the state it left, after every change of state."""
+    _state: _NodeState = field(default="pending", init=False)
+
+    @property
+    def state(self) -> _NodeState:
+        """Where the node is in its run. Setting it tells :attr:`on_state_change`."""
+        return self._state
+
+    @state.setter
+    def state(self, state: _NodeState) -> None:
+        previous = self._state
+        self._state = state
+        if state != previous and self.on_state_change is not None:
+            self.on_state_change(self, previous)
 
     @property
     def remote(self) -> bool:
@@ -399,8 +418,12 @@ class ConcurrentEvaluator:
         default_factory=set, init=False, repr=False
     )
     _loop_timings: LoopTimings = field(default_factory=LoopTimings, init=False, repr=False)
+    _waits: WaitIndex = field(init=False, repr=False)
+    _self_check: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self._waits = WaitIndex(nodes=self._nodes, graph=self.graph)
+        self._self_check = bool(os.environ.get(_SELF_CHECK_ENV))
         default_jobs = os.cpu_count() or 1
         self.jobs = default_jobs if self.jobs is None else self.jobs
         self.cores = self.jobs if self.cores is None else self.cores
@@ -600,6 +623,7 @@ class ConcurrentEvaluator:
         self._root_dependency_ids = self._register(expr)
         if not self._root_dependency_ids:
             return self._materialize(expr)
+        self._waits.set_root(self._root_dependency_ids)
 
         with ExitStack() as stack:
             # The monitor is installed first so an interrupt during pool
@@ -619,6 +643,8 @@ class ConcurrentEvaluator:
                 )
                 self._validator.validate_declared_secrets(nodes=self.graph.nodes.values())
                 while True:
+                    if self._self_check:
+                        self._waits.check()
                     if signals.exception is not None and self._failure is None:
                         self._failure = signals.exception
                         self._interrupt_running_work()
@@ -718,14 +744,24 @@ class ConcurrentEvaluator:
             # state rather than leave a dependency on nothing.
             for node_id in self.graph.new_node_ids:
                 self._add_node_run(self.graph.nodes[node_id])
+            self._waits.add(self.graph.new_node_ids)
             raise
         for node_id in registration.new_node_ids:
             self._add_node_run(self.graph.nodes[node_id])
+        # After every new node has run state: an inferred edge can point at a
+        # node registered later in the same call.
+        self._waits.add(registration.new_node_ids)
+        for node_id in registration.rewired_node_ids:
+            self._waits.rewire(node_id)
         return registration.dependency_ids
 
     def _add_node_run(self, node: TaskNode) -> None:
         """Give a newly registered node its run state, and announce it."""
-        run = NodeRun(node=node, display_label=node.display_label)
+        run = NodeRun(
+            node=node,
+            display_label=node.display_label,
+            on_state_change=self._waits.state_changed,
+        )
         self._nodes[node.node_id] = run
         stdout_log = stderr_log = None
         if self.run_dir is not None:
@@ -764,26 +800,15 @@ class ConcurrentEvaluator:
         except that it is never retried: nothing it raised came from running
         its body, so another attempt would only fail the same way.
         """
-        while True:
-            progressed = False
-            # A copy: a cache hit that replays a dynamic template registers
-            # nodes, which the next pass prepares.
-            for node in list(self._nodes.values()):
-                if node.state != "pending":
-                    continue
-                if not self._dependencies_complete(node.node.dependency_ids):
-                    continue
-
-                try:
-                    self._prepare_node(node)
-                except Exception as exc:
-                    self._handle_task_exception(node=node, exc=exc, retryable=False)
-                progressed = True
-                # Fail-fast: once the run is stopping, nothing more is prepared.
-                if self._failure is not None:
-                    return
-
-            if not progressed:
+        # Earliest-registered first, so a chain of cache hits resolves in one
+        # pass: each node completed here offers its dependents in turn.
+        while (node := self._waits.pop_preparable()) is not None:
+            try:
+                self._prepare_node(node)
+            except Exception as exc:
+                self._handle_task_exception(node=node, exc=exc, retryable=False)
+            # Fail-fast: once the run is stopping, nothing more is prepared.
+            if self._failure is not None:
                 return
 
     def _prepare_node(self, node: NodeRun) -> None:
@@ -985,7 +1010,7 @@ class ConcurrentEvaluator:
     def _dispatch_ready_nodes(self) -> None:
         """Submit a resource-feasible subset of ready nodes."""
         with self._loop_timings.phase("ready_scan"):
-            ready_nodes = [node for node in self._nodes.values() if node.state == "ready"]
+            ready_nodes = sorted(self._waits.ready.values(), key=self._waits.order)
             footprints = [self._footprint(node) for node in ready_nodes]
         if not ready_nodes:
             return
@@ -1081,12 +1106,13 @@ class ConcurrentEvaluator:
 
     def _finalize_dynamic_nodes(self) -> None:
         """Complete nodes whose dynamic child expressions have finished."""
-        while True:
-            progressed = False
-            for node in self._nodes.values():
+        # Completing one node can make the node that returned it finalizable.
+        while batch := self._waits.take_finalizable():
+            for node in batch:
                 if node.state != "waiting_dynamic":
                     continue
                 if not self._dependencies_complete(node.dynamic_dependency_ids):
+                    self._waits.wait_on_dynamic(node)
                     continue
 
                 try:
@@ -1101,10 +1127,6 @@ class ConcurrentEvaluator:
                     self._handle_task_exception(node=node, exc=exc, retryable=False)
                     if self._failure is not None:
                         return
-                progressed = True
-
-            if not progressed:
-                return
 
     def _on_worker_done(self, *, node: NodeRun, completed_value: Any) -> None:
         """Handle a worker's response, local or remote.
@@ -1527,10 +1549,31 @@ class ConcurrentEvaluator:
 
     def _is_root_resolved(self) -> bool:
         """Return whether all root dependencies have completed."""
-        return self._dependencies_complete(self._root_dependency_ids)
+        return self._waits.root_resolved
 
     def _can_make_scheduler_progress(self) -> bool:
-        """Return whether another scheduler pass could unblock more work."""
+        """Return whether another scheduler pass could unblock more work.
+
+        Asked only when the loop has nothing running and nothing to wait for.
+        The index answers first. Before the loop concludes it is deadlocked,
+        every node is scanned as well: work the index missed is a bug in it,
+        but one that costs a rebuild here and not a run that stops for nothing.
+        """
+        if self._waits.has_work():
+            return True
+        # A failure ignored during this pass, in preparation say, leaves its
+        # dependents to skip on the next one.
+        if self._ignored_failures and self._waits.has_possibly_blocked():
+            return True
+        if not self._scan_finds_work():
+            return False
+        if self._self_check:
+            self._waits.check()
+        self._waits.rebuild()
+        return True
+
+    def _scan_finds_work(self) -> bool:
+        """Return whether any node, looked at directly, has something due."""
         for node in self._nodes.values():
             if node.state == "ready":
                 return True
@@ -1567,19 +1610,14 @@ class ConcurrentEvaluator:
         if not self._ignored_failures:
             return
 
-        while True:
-            progressed = False
-            for node in self._nodes.values():
-                if node.state in _TERMINAL_NODE_STATES or node.state in _IN_FLIGHT_NODE_STATES:
-                    continue
-                blocker = self._blocking_dependency(node=node)
-                if blocker is None:
-                    continue
+        # Skipping a node queues its own dependents, so one sweep reaches the
+        # end of every chain.
+        while (node := self._waits.pop_possibly_blocked()) is not None:
+            if node.state in _TERMINAL_NODE_STATES or node.state in _IN_FLIGHT_NODE_STATES:
+                continue
+            blocker = self._blocking_dependency(node=node)
+            if blocker is not None:
                 self._mark_node_skipped(node=node, reason="upstream_failed", blocker=blocker)
-                progressed = True
-
-            if not progressed:
-                return
 
     def _blocking_dependency(self, *, node: NodeRun) -> NodeRun | None:
         """Return a dependency of *node* that has failed or been skipped."""
@@ -1645,9 +1683,7 @@ class ConcurrentEvaluator:
     def _promote_due_retries(self) -> None:
         """Transition retry-delayed nodes back to pending once their deadline passes."""
         now = time.monotonic()
-        for node in self._nodes.values():
-            if node.state != "waiting_retry":
-                continue
+        for node in list(self._waits.waiting_retry.values()):
             if node.retry_ready_at is not None and node.retry_ready_at <= now:
                 node.state = "pending"
                 node.retry_ready_at = None
@@ -1656,8 +1692,8 @@ class ConcurrentEvaluator:
         """Return seconds until the next retry deadline, or ``None`` if none waiting."""
         deadlines = [
             node.retry_ready_at
-            for node in self._nodes.values()
-            if node.state == "waiting_retry" and node.retry_ready_at is not None
+            for node in self._waits.waiting_retry.values()
+            if node.retry_ready_at is not None
         ]
         if not deadlines:
             return None
@@ -2428,6 +2464,7 @@ class ConcurrentEvaluator:
         node.state = "waiting_dynamic"
         node.dynamic_template = value
         node.dynamic_dependency_ids = dynamic_dependencies
+        self._waits.wait_on_dynamic(node)
         self._record_task_metadata(node=node)
         self._emit_event(
             GraphExpanded(
