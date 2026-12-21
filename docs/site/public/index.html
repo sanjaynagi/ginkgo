@@ -11,15 +11,15 @@
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@200;300;400&family=Hanken+Grotesk:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {
-    --understory: #0b2a29;
-    --canopy: #123f3c;
-    --mist: #bcd3cc;
-    --leaf: #14a3a6;
-    --gold: #f2c230;
+    --understory: #0e271d;
+    --canopy: #163a2c;
+    --mist: #bed1c9;
+    --leaf: #5fae8b;
+    --gold: #d2a157;
     --clearing: #eef2ec;
-    --ink: #13201d;
-    --ink-soft: #4b5c57;
-    --rule: #cbd8d1;
+    --ink: #141f1a;
+    --ink-soft: #4d5a55;
+    --rule: #ccd7d2;
 
     --display: "Outfit", system-ui, sans-serif;
     --body: "Hanken Grotesk", system-ui, sans-serif;
@@ -46,23 +46,23 @@
     position: relative;
     min-height: 100svh;
     overflow: hidden;
-    color: #e9f2ee;
+    color: #eaf1ee;
     background:
-      radial-gradient(120% 70% at 72% 62%, #2c6460 0%, rgba(44, 100, 96, 0) 60%),
-      linear-gradient(180deg, #0a2221 0%, var(--understory) 38%, var(--canopy) 78%, #1a4a45 100%);
+      radial-gradient(120% 70% at 72% 62%, #325e4c 0%, rgba(50, 94, 76, 0) 60%),
+      linear-gradient(180deg, #0c2018 0%, var(--understory) 38%, var(--canopy) 78%, #1f4535 100%);
     isolation: isolate;
   }
   .forest canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   #ridges { z-index: 0; }
   .fog { position: absolute; z-index: 1; pointer-events: none; border-radius: 50%; filter: blur(40px); }
-  .fog.a { width: 90vw; height: 40vh; left: -10vw; bottom: 8vh; background: radial-gradient(closest-side, rgba(188, 211, 204, .22), rgba(188, 211, 204, 0)); }
-  .fog.b { width: 70vw; height: 30vh; right: -15vw; bottom: 22vh; background: radial-gradient(closest-side, rgba(188, 211, 204, .16), rgba(188, 211, 204, 0)); }
-  .fog.c { width: 120vw; height: 26vh; left: -10vw; bottom: -8vh; background: radial-gradient(closest-side, rgba(214, 230, 224, .28), rgba(214, 230, 224, 0)); }
+  .fog.a { width: 90vw; height: 40vh; left: -10vw; bottom: 8vh; background: radial-gradient(closest-side, rgba(190, 209, 201, .22), rgba(190, 209, 201, 0)); }
+  .fog.b { width: 70vw; height: 30vh; right: -15vw; bottom: 22vh; background: radial-gradient(closest-side, rgba(190, 209, 201, .16), rgba(190, 209, 201, 0)); }
+  .fog.c { width: 120vw; height: 26vh; left: -10vw; bottom: -8vh; background: radial-gradient(closest-side, rgba(216, 228, 223, .28), rgba(216, 228, 223, 0)); }
   #tree { z-index: 2; }
   .forest::after {
     /* ground mist that the text sits on */
     content: ""; position: absolute; inset: auto 0 0 0; height: 45%; z-index: 3; pointer-events: none;
-    background: linear-gradient(180deg, rgba(11, 42, 41, 0) 0%, rgba(11, 42, 41, .55) 70%, rgba(11, 42, 41, .8) 94%, #0d2d2b 100%);
+    background: linear-gradient(180deg, rgba(14, 39, 29, 0) 0%, rgba(14, 39, 29, .55) 70%, rgba(14, 39, 29, .8) 94%, #102a1f 100%);
   }
 
   .nav {
@@ -73,7 +73,7 @@
   .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font: 300 1.6rem/1 var(--display); letter-spacing: .01em; }
   .brand img { width: 30px; height: auto; }
   .nav ul { list-style: none; display: flex; gap: clamp(16px, 3vw, 36px); margin: 0; padding: 0; }
-  .nav a.link { text-decoration: none; font-weight: 500; font-size: .95rem; color: #cfe1da; }
+  .nav a.link { text-decoration: none; font-weight: 500; font-size: .95rem; color: #d1dfd9; }
   .nav a.link:hover { color: #fff; }
 
   .hero {
@@ -87,14 +87,14 @@
     max-width: 15ch;
     font: 200 clamp(2.4rem, 5.8vw, 5.2rem)/1 var(--display);
     letter-spacing: -.035em;
-    text-shadow: 0 2px 28px rgba(5, 24, 23, .55);
+    text-shadow: 0 2px 28px rgba(7, 22, 16, .55);
   }
   .hero p.lede {
     margin: 28px 0 0;
     max-width: 46ch;
     font-size: clamp(1.05rem, 1.5vw, 1.25rem);
     line-height: 1.55;
-    color: #d3e3dc;
+    color: #d5e1dc;
   }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; margin-top: 34px; }
   .button {
@@ -102,17 +102,17 @@
     background: var(--gold); color: #1d1a08; text-decoration: none; font-weight: 600;
     transition: background-color .2s;
   }
-  .button:hover { background: #ffd451; }
+  .button:hover { background: #e2b878; }
   .install {
     display: flex; align-items: center; gap: 10px; max-width: 100%;
     padding: 10px 10px 10px 16px; border-radius: 10px;
-    background: rgba(5, 24, 23, .55); border: 1px solid rgba(188, 211, 204, .22);
-    font: 400 .82rem/1.3 var(--mono); color: #cfe1da;
+    background: rgba(7, 22, 16, .55); border: 1px solid rgba(190, 209, 201, .22);
+    font: 400 .82rem/1.3 var(--mono); color: #d1dfd9;
   }
   .install code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .install button {
     flex: none; cursor: pointer; padding: 6px 10px; border-radius: 6px;
-    border: 1px solid rgba(188, 211, 204, .3); background: transparent; color: #e9f2ee;
+    border: 1px solid rgba(190, 209, 201, .3); background: transparent; color: #eaf1ee;
     font: 500 .78rem var(--body);
   }
   .install button:hover { border-color: var(--gold); }
@@ -136,7 +136,7 @@
   .principle-list h3 { margin: 0 0 10px; font: 300 clamp(1.6rem, 2.4vw, 2.1rem)/1.1 var(--display); letter-spacing: -.015em; }
   .principle-list p { margin: 0; color: var(--ink-soft); max-width: 34ch; }
   .principles-more { margin: 36px 0 0; }
-  .principles-more a { color: #0b6466; font-weight: 600; text-underline-offset: 3px; }
+  .principles-more a { color: #1f6b4f; font-weight: 600; text-underline-offset: 3px; }
 
   .anatomy {
     display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
@@ -145,17 +145,17 @@
   pre.code {
     margin: 0; overflow-x: auto;
     padding: 26px 28px; border-radius: 14px;
-    background: var(--understory); color: #d9e7e1;
+    background: var(--understory); color: #dae6e1;
     font: 400 .9rem/1.65 var(--mono);
   }
-  .code .k { color: #8fd3c9; }
+  .code .k { color: #96ccb6; }
   .code .d { color: var(--gold); }
   .code .s { color: #b8d98f; }
-  .code .c { color: #7f9d95; font-style: italic; }
+  .code .c { color: #829a90; font-style: italic; }
   .notes { list-style: none; margin: 0; padding: 0; }
   .notes li { padding: 18px 0; border-top: 1px solid var(--rule); max-width: 46ch; }
   .notes li:last-child { border-bottom: 1px solid var(--rule); }
-  .notes code, .grows code { font: 500 .88em var(--mono); color: #0b6466; white-space: nowrap; }
+  .notes code, .grows code { font: 500 .88em var(--mono); color: #1f6b4f; white-space: nowrap; }
 
   .grows {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -170,8 +170,8 @@
 
   /* ── Below the tree: its reflection, and the graph growing from it ── */
   .roots {
-    position: relative; height: 460vh; color: #e9f2ee;
-    background: linear-gradient(180deg, #0d2d2b 0%, #0b2a29 28%, #071d1c 100%);
+    position: relative; height: 460vh; color: #eaf1ee;
+    background: linear-gradient(180deg, #102a1f 0%, #0e271d 28%, #091b13 100%);
   }
   .roots-stage { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
   #roots { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -179,12 +179,12 @@
     position: absolute; left: var(--gutter); top: 50%; transform: translateY(-50%);
     width: min(34vw, 420px); min-height: 13em;
   }
-  .caption { position: absolute; top: 0; left: 0; margin: 0; opacity: 0; color: #b9cec7; font-size: 1.08rem; }
+  .caption { position: absolute; top: 0; left: 0; margin: 0; opacity: 0; color: #bbccc5; font-size: 1.08rem; }
   .caption b {
-    display: block; margin-bottom: 12px; color: #e9f2ee; font-weight: 300;
+    display: block; margin-bottom: 12px; color: #eaf1ee; font-weight: 300;
     font: 300 clamp(1.7rem, 2.7vw, 2.5rem)/1.1 var(--display); letter-spacing: -.015em;
   }
-  .caption code { font: 500 .9em var(--mono); color: #8fd3c9; white-space: nowrap; }
+  .caption code { font: 500 .9em var(--mono); color: #96ccb6; white-space: nowrap; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .roots.settled { height: auto; }
   .roots.settled .roots-stage { position: static; height: auto; }
@@ -192,24 +192,24 @@
   .roots.settled .captions { position: static; transform: none; width: auto; max-width: 60ch; min-height: 0; padding: 0 var(--gutter) 96px; }
   .roots.settled .caption { position: static; opacity: 1; margin-bottom: 36px; }
 
-  .watch { background: var(--understory); color: #e9f2ee; }
-  .watch .intro { color: #b9cec7; }
+  .watch { background: var(--understory); color: #eaf1ee; }
+  .watch .intro { color: #bbccc5; }
   .watch video {
     display: block; width: 100%; max-width: 1180px; margin-top: 44px;
-    border-radius: 14px; border: 1px solid rgba(188, 211, 204, .18); background: #0a1f1e;
+    border-radius: 14px; border: 1px solid rgba(190, 209, 201, .18); background: #0c1d16;
   }
 
   footer {
     display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr));
     gap: 32px; padding: 64px var(--gutter) 72px;
-    background: #082120; color: #b9cec7; font-size: .95rem;
+    background: #0b1e16; color: #bbccc5; font-size: .95rem;
   }
-  footer h4 { margin: 0 0 12px; font: 500 1rem var(--body); color: #e9f2ee; }
+  footer h4 { margin: 0 0 12px; font: 500 1rem var(--body); color: #eaf1ee; }
   footer ul { list-style: none; margin: 0; padding: 0; }
   footer li { margin: 6px 0; }
   footer a { text-decoration: none; }
   footer a:hover { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
-  footer .brand { color: #e9f2ee; margin-bottom: 14px; }
+  footer .brand { color: #eaf1ee; margin-bottom: 14px; }
 
   @media (max-width: 860px) {
     .anatomy, .grows, .principle-list { grid-template-columns: minmax(0, 1fr); }
@@ -428,7 +428,7 @@ samples = [<span class="s">"S01"</span>, <span class="s">"S02"</span>, <span cla
   const ctx = canvas.getContext("2d");
   const rctx = ridges.getContext("2d");
 
-  const TEAL = [20, 163, 166], DEEP = [11, 110, 112], GOLD = [242, 194, 48], AMBER = [226, 158, 40];
+  const JADE = [95, 174, 139], DEEP = [31, 107, 79], GOLD = [210, 161, 87], AMBER = [196, 137, 58];
   const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
   const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -509,7 +509,7 @@ samples = [<span class="s">"S01"</span>, <span class="s">"S02"</span>, <span cla
       x, y, at,
       angle: -Math.PI / 2 + (r() - 0.5) * 2.2,
       size: 10 * scale * (0.75 + r() * 0.5),
-      color: r() < 0.12 ? mix(GOLD, AMBER, r()) : mix(TEAL, DEEP, r() * 0.6),
+      color: r() < 0.12 ? mix(GOLD, AMBER, r()) : mix(JADE, DEEP, r() * 0.6),
       alpha: 0.85 + r() * 0.15,
     };
   }
@@ -553,7 +553,7 @@ samples = [<span class="s">"S01"</span>, <span class="s">"S02"</span>, <span cla
 
   function drawTree(c, t) {
     c.lineCap = "round";
-    c.strokeStyle = "#06191a";
+    c.strokeStyle = "#081811";
     for (const b of tree.branches) drawBranch(c, b, clamp01((t - b.start) / b.dur));
 
     // A node glows gold as its branch finishes, like a task completing.
@@ -576,8 +576,8 @@ samples = [<span class="s">"S01"</span>, <span class="s">"S02"</span>, <span cla
     rctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     rctx.clearRect(0, 0, W, H);
     const lines = [
-      { base: 0.62, swell: 0.07, crown: [26, 58], color: "rgba(34, 84, 79, .5)" },
-      { base: 0.76, swell: 0.05, crown: [30, 60], color: "rgba(10, 40, 38, .85)" },
+      { base: 0.62, swell: 0.07, crown: [26, 58], color: "rgba(39, 79, 62, .5)" },
+      { base: 0.76, swell: 0.05, crown: [30, 60], color: "rgba(13, 37, 27, .85)" },
     ];
     for (const L of lines) {
       rctx.fillStyle = L.color;
@@ -814,7 +814,7 @@ samples = [<span class="s">"S01"</span>, <span class="s">"S02"</span>, <span cla
     }
     const [tx, ty] = path[path.length - 1];
     const tip = (e.w0 + (e.w1 - e.w0) * k) / 2;
-    gctx.fillStyle = e.grown ? rgb(TEAL, 0.85) : "rgba(150, 176, 166, .78)";
+    gctx.fillStyle = e.grown ? rgb(JADE, 0.85) : "rgba(153, 173, 165, .78)";
     gctx.beginPath();
     gctx.moveTo(...left[0]);
     for (const pt of left) gctx.lineTo(...pt);
@@ -833,8 +833,8 @@ samples = [<span class="s">"S01"</span>, <span class="s">"S02"</span>, <span cla
       gctx.lineWidth = 1.5;
       gctx.beginPath(); gctx.arc(nd.x, nd.y, r + 14 * ran, 0, Math.PI * 2); gctx.stroke();
     }
-    gctx.fillStyle = ran > 0 ? rgb(mix(TEAL, GOLD, ran)) : "#0b2a29";
-    gctx.strokeStyle = nd.grown ? rgb(TEAL) : "rgba(188, 211, 204, .85)";
+    gctx.fillStyle = ran > 0 ? rgb(mix(JADE, GOLD, ran)) : "#0e271d";
+    gctx.strokeStyle = nd.grown ? rgb(JADE) : "rgba(190, 209, 201, .85)";
     gctx.lineWidth = 2;
     gctx.beginPath(); gctx.arc(nd.x, nd.y, r, 0, Math.PI * 2); gctx.fill(); gctx.stroke();
   }
