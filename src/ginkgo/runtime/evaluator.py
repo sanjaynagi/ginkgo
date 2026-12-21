@@ -75,6 +75,7 @@ from ginkgo.runtime.events import (
     task_id_for_node,
 )
 from ginkgo.runtime.log_drain import LogDrain
+from ginkgo.runtime.loop_timings import LoopTimings
 from ginkgo.runtime.module_loader import resolve_module_file
 from ginkgo.runtime.event_values import render_value
 from ginkgo.runtime.rundir import RunDir, attempt_log_header
@@ -397,6 +398,7 @@ class ConcurrentEvaluator:
     _untracked_path_warnings: set[tuple[str, str, str]] = field(
         default_factory=set, init=False, repr=False
     )
+    _loop_timings: LoopTimings = field(default_factory=LoopTimings, init=False, repr=False)
 
     def __post_init__(self) -> None:
         default_jobs = os.cpu_count() or 1
@@ -608,6 +610,7 @@ class ConcurrentEvaluator:
             )
             self._executors = executors
             self._log_drain.start(queue=executors.log_queue)
+            timings = self._loop_timings
             try:
                 # Validate all statically declared environments before any work
                 # starts. Inside the try, so a refusal closes the run's tasks too.
@@ -621,16 +624,21 @@ class ConcurrentEvaluator:
                         self._interrupt_running_work()
 
                     if self._failure is None:
-                        self._promote_due_retries()
-                        self._skip_blocked_nodes()
-                        self._prepare_pending_nodes()
+                        with timings.phase("retry"):
+                            self._promote_due_retries()
+                        with timings.phase("skip"):
+                            self._skip_blocked_nodes()
+                        with timings.phase("prepare"):
+                            self._prepare_pending_nodes()
                         if self._failure is None:
-                            self._finalize_dynamic_nodes()
+                            with timings.phase("finalize"):
+                                self._finalize_dynamic_nodes()
 
                     # A preparation failure stops the run here: nothing it
                     # readied in the same pass is dispatched.
                     if self._failure is None:
-                        self._dispatch_ready_nodes()
+                        with timings.phase("dispatch"):
+                            self._dispatch_ready_nodes()
 
                         if self._is_root_resolved() and not self._running_futures:
                             return self._materialize(self._root_template)
@@ -639,16 +647,21 @@ class ConcurrentEvaluator:
                         # The signal handler only records an interrupt, so the
                         # wait is bounded for the loop to notice one while
                         # long tasks run.
-                        retry_wait = self._earliest_retry_wait() if self._failure is None else None
-                        done, _ = wait(
-                            tuple(self._running_futures.keys()),
-                            return_when=FIRST_COMPLETED,
-                            timeout=min(
-                                _SIGNAL_POLL_SECONDS if retry_wait is None else retry_wait,
-                                _SIGNAL_POLL_SECONDS,
-                            ),
-                        )
-                        self._consume_completed_futures(done)
+                        with timings.phase("retry"):
+                            retry_wait = (
+                                self._earliest_retry_wait() if self._failure is None else None
+                            )
+                        with timings.phase("wait"):
+                            done, _ = wait(
+                                tuple(self._running_futures.keys()),
+                                return_when=FIRST_COMPLETED,
+                                timeout=min(
+                                    _SIGNAL_POLL_SECONDS if retry_wait is None else retry_wait,
+                                    _SIGNAL_POLL_SECONDS,
+                                ),
+                            )
+                        with timings.phase("complete"):
+                            self._consume_completed_futures(done)
                         continue
 
                     if self._failure is not None:
@@ -680,6 +693,7 @@ class ConcurrentEvaluator:
                 self._close_unfinished_nodes(reason=exc)
                 raise
             finally:
+                self._emit_loop_timings()
                 self._log_drain.stop()
                 self._executors = None
                 self._cache_index.close()
@@ -970,11 +984,14 @@ class ConcurrentEvaluator:
 
     def _dispatch_ready_nodes(self) -> None:
         """Submit a resource-feasible subset of ready nodes."""
-        ready_nodes = [node for node in self._nodes.values() if node.state == "ready"]
+        with self._loop_timings.phase("ready_scan"):
+            ready_nodes = [node for node in self._nodes.values() if node.state == "ready"]
+            footprints = [self._footprint(node) for node in ready_nodes]
         if not ready_nodes:
             return
 
-        selected = self._ledger.select([self._footprint(node) for node in ready_nodes])
+        with self._loop_timings.phase("select"):
+            selected = self._ledger.select(footprints)
 
         for node_id in selected:
             node = self._nodes[node_id]
@@ -1059,7 +1076,8 @@ class ConcurrentEvaluator:
                 )
 
         if self._failure is None:
-            self._finalize_dynamic_nodes()
+            with self._loop_timings.phase("finalize"):
+                self._finalize_dynamic_nodes()
 
     def _finalize_dynamic_nodes(self) -> None:
         """Complete nodes whose dynamic child expressions have finished."""
@@ -2196,6 +2214,17 @@ class ConcurrentEvaluator:
             },
             "measured": dict(node.measured_resources),
         }
+
+    def _emit_loop_timings(self) -> None:
+        """Record where the scheduler loop spent its time, as phases of the run."""
+        for name, seconds in sorted(self._loop_timings.totals().items()):
+            self._emit_event(
+                PhaseTimed(
+                    run_id=self._run_id,
+                    phase=f"scheduler_{name}_seconds",
+                    seconds=round(seconds, 6),
+                )
+            )
 
     def _record_task_timing(self, *, node_id: int, phase: str, started: float) -> None:
         """Record how long one task phase took."""

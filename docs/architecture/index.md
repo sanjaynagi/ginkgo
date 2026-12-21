@@ -75,6 +75,6 @@ Each topic file below is self-contained. Load only the pages relevant to your ta
 - [Remote Input Access](remote-input-access.md) — staged vs FUSE-mounted access strategies, per-input policy resolution, mount lifecycle, pod security, fallback semantics.
 - [Agent Operability](agent-operability.md) — runtime event protocol, agent-mode output, structured inspection/diagnostics, Slack notifications.
 - [Documentation Stack](documentation-stack.md) — Sphinx + MyST site under `docs/site/`.
-- [Benchmarking](benchmarking.md) — benchmark harness and input provenance.
+- [Benchmarking](benchmarking.md) — benchmark harness, input provenance, the scale benchmark and scheduler loop timings.
 - [Validation Workflows](validation.md) — canonical workflow families and example corpus.
 - [Current Constraints](constraints.md) — active runtime boundaries and tradeoffs.

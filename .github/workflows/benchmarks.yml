@@ -32,6 +32,15 @@ jobs:
           --baseline benchmarks/baselines/github-actions-linux.json
           $STRICT_TIMING
 
+      # Reported, not gated: cost per task is what later phases of the scaling
+      # work are measured against, and nothing bounds it yet.
+      - name: Run scale benchmark
+        run: >
+          pixi run benchmark-scale --
+          --shapes fanout pipeline
+          --sizes 500 2000
+          --jobs 2
+
       - name: Upload benchmark results
         if: always()
         uses: actions/upload-artifact@v4
