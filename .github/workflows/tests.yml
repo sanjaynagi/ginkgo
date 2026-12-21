@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     # One job per supported Python: default resolves the newest, and the
@@ -17,7 +20,7 @@ jobs:
     name: tests (${{ matrix.environment }})
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Full history: test_fallback_pin_can_still_run_the_scaffold_it_pins
           # reads the pinned commit out of the local object database, and skips
@@ -25,7 +28,7 @@ jobs:
           # scaffold's staleness guard pass by never running.
           fetch-depth: 0
 
-      - uses: prefix-dev/setup-pixi@v0.8.8
+      - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           cache: true
           locked: true
@@ -34,16 +37,36 @@ jobs:
       - name: Run test suite
         run: pixi run -e ${{ matrix.environment }} test
 
+  macos:
+    # The suite on macOS, where many local runs happen. Signals, subprocesses,
+    # file locking and pixi environments behave differently there than on Linux.
+    name: tests (macos)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history, for the same reason as the tests job.
+          fetch-depth: 0
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          cache: true
+          locked: true
+
+      - name: Run test suite
+        run: pixi run test
+
   core-without-plugins:
     # Core's own suite in an environment with no plugin installed: proves core
     # never depends on a plugin it does not ship.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: prefix-dev/setup-pixi@v0.8.8
+      - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           cache: true
           locked: true
@@ -58,14 +81,14 @@ jobs:
     # tests/integration/test_kind.py.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: prefix-dev/setup-pixi@v0.8.8
+      - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           cache: true
           locked: true
 
-      - uses: helm/kind-action@v1.12.0
+      - uses: helm/kind-action@v1.15.2
         with:
           cluster_name: ginkgo
 
@@ -73,8 +96,9 @@ jobs:
         run: |
           docker build -t ginkgo-worker:kind .
           kind load docker-image ginkgo-worker:kind --name ginkgo
-          docker pull busybox:1.36
-          kind load docker-image busybox:1.36 --name ginkgo
+          # Pulled by the node itself: `kind load` imports every platform of a
+          # multi-arch image, and a `docker pull` holds only one of them.
+          docker exec ginkgo-control-plane crictl pull busybox:1.36
 
       - name: Start the S3 server
         run: |

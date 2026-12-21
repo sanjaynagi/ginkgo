@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,7 +33,7 @@ def test_nested_loop_phases_are_not_counted_twice(monkeypatch: pytest.MonkeyPatc
 
 
 def _record(*, tasks: int, seconds: float, **fields) -> ScaleRecord:
-    values = {"shape": "fanout", "mode": "cold", "status": "succeeded", **fields}
+    values: dict[str, Any] = {"shape": "fanout", "mode": "cold", "status": "succeeded", **fields}
     return ScaleRecord(
         **values, requested_tasks=tasks, task_count=tasks, wall_seconds=seconds, jobs=8
     )
