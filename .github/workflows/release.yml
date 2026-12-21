@@ -12,13 +12,16 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
 
       - name: Check the tag matches every package's version and pin
         run: python3 scripts/version.py check "$GITHUB_REF_NAME"
@@ -31,7 +34,7 @@ jobs:
       - name: Check the distributions
         run: uvx twine check --strict dist/*/*
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
@@ -44,6 +47,7 @@ jobs:
       matrix:
         package:
           - ginkgo-workflow
+          - ginkgo-agent
           - ginkgo-aws
           - ginkgo-gcp
           - ginkgo-k8s
@@ -56,7 +60,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
