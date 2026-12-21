@@ -165,7 +165,9 @@ def fatal_failure_marker_task(marker_path: untracked, log_path: untracked) -> in
 
 @task(on_failure="ignore")
 def ignored_failure_after_marker_task(marker_path: untracked, log_path: untracked) -> int:
-    _wait_for(marker_path)
+    # Let the fatal failure land first: two failures that finish together are
+    # handled in no particular order.
+    _wait_for(marker_path, then=0.3)
     append_line(log_path, "late")
     raise RuntimeError("late boom")
 
