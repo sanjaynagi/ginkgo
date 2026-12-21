@@ -142,3 +142,26 @@ def test_a_failure_ignored_during_preparation_skips_its_dependents() -> None:
 
     states = {node.label: node.state for node in evaluator.task_nodes.values()}
     assert states == {"missing_path": "completed", "read": "failed", "shout": "skipped"}
+
+
+def test_waiting_ready_tasks_are_not_looked_at_again_each_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked_at = 0
+    footprint = ConcurrentEvaluator._footprint
+
+    def counting(self, node):
+        nonlocal looked_at
+        looked_at += 1
+        return footprint(self, node)
+
+    monkeypatch.setattr(ConcurrentEvaluator, "_footprint", counting)
+    width = 300
+
+    assert evaluate(total(parts=[step(value=i) for i in range(width)]), jobs=2) == sum(
+        range(1, width + 1)
+    )
+
+    # Once on becoming ready and once to hold its resources. Reading every
+    # ready task's footprint each cycle would be some 20,000 here.
+    assert looked_at <= 3 * (width + 1)

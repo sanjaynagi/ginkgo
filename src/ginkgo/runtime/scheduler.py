@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
+import heapq
+import itertools
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -108,36 +110,35 @@ class ResourceLedger:
             self._groups[task.concurrency_group] -= 1
         self._custom.subtract(task.custom)
 
-    def select(self, ready_tasks: list[SchedulableTask]) -> list[int]:
-        """Select the ready tasks to dispatch within what is still free.
+    @property
+    def free_jobs(self) -> int:
+        """How many more tasks may be put in flight."""
+        return self.jobs - len(self._held)
 
-        A concurrency group's limit is read from the ready tasks that
-        declare it; every task of the group in flight counts against it.
+    def select(self, ready: ReadyQueue) -> list[int]:
+        """Take from *ready* the tasks to dispatch within what is still free.
+
+        A concurrency group's limit is the one its ready tasks declare; every
+        task of the group in flight counts against it. The tasks selected
+        leave the queue.
         """
-        group_slots = {
-            task.concurrency_group: max(
-                0, task.concurrency_group_limit - self._groups[task.concurrency_group]
-            )
-            for task in ready_tasks
-            if task.concurrency_group is not None and task.concurrency_group_limit is not None
-        }
-        custom = (
-            None
-            if not self.custom_budgets
-            else {
-                dimension: budget - self._custom[dimension]
-                for dimension, budget in self.custom_budgets.items()
-            }
+        if self.free_jobs <= 0 or not ready:
+            return []
+        budget = _Budget(
+            jobs=self.free_jobs,
+            cores=max(0, self.cores - self._cores),
+            memory=None if self.memory is None else max(0, self.memory - self._memory),
+            gpus=max(0, self.gpus - self._gpus),
+            group_slots={
+                group: max(0, limit - self._groups[group])
+                for group, limit in ready.group_limits.items()
+            },
+            custom={
+                dimension: max(0, int(budget - self._custom[dimension]))
+                for dimension, budget in (self.custom_budgets or {}).items()
+            },
         )
-        return select_dispatch_subset(
-            ready_tasks=ready_tasks,
-            jobs=self.jobs - len(self._held),
-            cores=self.cores - self._cores,
-            memory=None if self.memory is None else self.memory - self._memory,
-            gpus=self.gpus - self._gpus,
-            available_group_slots=group_slots,
-            custom_budgets=custom,
-        )
+        return _select(ready=ready, budget=budget)
 
 
 def select_dispatch_subset(
@@ -185,12 +186,14 @@ def select_dispatch_subset(
     list[int]
         The selected task identifiers.
     """
-    tasks = list(ready_tasks)
     # Only a missing jobs slot blocks everything. An exhausted core/memory/gpu
     # budget must not short-circuit: remote-placed tasks carry a zero local
     # footprint and stay dispatchable; the constraints handle the rest.
-    if jobs <= 0 or not tasks:
+    if jobs <= 0:
         return []
+    ready = ReadyQueue()
+    for order, task in enumerate(ready_tasks):
+        ready.add(task, order=order)
 
     budget = _Budget(
         jobs=jobs,
@@ -202,7 +205,12 @@ def select_dispatch_subset(
         },
         custom={name: max(0, int(value)) for name, value in (custom_budgets or {}).items()},
     )
-    candidates, footprints = _candidates(tasks=tasks, budget=budget)
+    return _select(ready=ready, budget=budget)
+
+
+def _select(*, ready: ReadyQueue, budget: _Budget) -> list[int]:
+    """Take the best selection the budget allows out of *ready*."""
+    candidates, footprints = ready.take_candidates(budget=budget)
     if not candidates:
         return []
 
@@ -211,10 +219,12 @@ def select_dispatch_subset(
     if footprints == 1 or len(_take_while_fits(candidates, budget=budget)) == len(candidates):
         return [candidate.task.node_id for candidate in candidates]
 
-    selected = _select_with_cp_sat(candidates=candidates, ready_count=len(tasks), budget=budget)
+    selected = _select_with_cp_sat(candidates=candidates, budget=budget)
     if selected is None:
         ranked = sorted(candidates, key=_rank)
         selected = [c.task.node_id for c in _take_while_fits(ranked, budget=budget)]
+    chosen = set(selected)
+    ready.put_back(c for c in candidates if c.task.node_id not in chosen)
     return selected
 
 
@@ -276,35 +286,81 @@ def _most_at_once(footprint: _Footprint, *, budget: _Budget) -> int:
     return limit
 
 
-def _candidates(*, tasks: list[SchedulableTask], budget: _Budget) -> tuple[list[_Candidate], int]:
-    """Cut the ready set down to the tasks an optimal selection could contain.
+class ReadyQueue:
+    """The ready tasks, grouped by footprint and ranked within each group.
 
     Tasks sharing a footprint differ only in priority and order, so an
     optimal selection takes each footprint's best-ranked members first, and
-    never more of them than fit at once. A wide fan-out of identical tasks
-    reduces to at most ``jobs`` candidates however many are ready.
-
-    Returns
-    -------
-    tuple[list[_Candidate], int]
-        The candidates in declaration order, and how many footprints they span.
+    never more of them than fit at once. Keeping them ranked means a
+    selection looks at those few tasks, however many are waiting: a fan-out
+    of 20,000 identical tasks offers at most ``jobs`` candidates.
     """
-    by_footprint: dict[_Footprint, list[_Candidate]] = {}
-    for index, task in enumerate(tasks):
-        by_footprint.setdefault(_footprint(task), []).append(_Candidate(index, task))
 
-    kept: list[_Candidate] = []
-    footprints = 0
-    for footprint, members in by_footprint.items():
-        limit = _most_at_once(footprint, budget=budget)
-        if limit <= 0:
-            continue
-        footprints += 1
-        if len(members) > limit:
-            members = sorted(members, key=_rank)[:limit]
-        kept.extend(members)
-    kept.sort(key=lambda candidate: candidate.index)
-    return kept, footprints
+    def __init__(self) -> None:
+        # Per footprint, a heap of (-priority, order, token, node_id). An
+        # entry is live while the token is the one the node was last added
+        # with; discarding only forgets the token, and the entry is dropped
+        # when it surfaces.
+        self._ranked: dict[_Footprint, list[tuple[int, int, int, int]]] = {}
+        self._queued: dict[int, tuple[int, SchedulableTask]] = {}
+        self._tokens = itertools.count()
+        self.group_limits: dict[str, int] = {}
+        """The limit each concurrency group's ready tasks have declared."""
+
+    def __len__(self) -> int:
+        return len(self._queued)
+
+    def __contains__(self, node_id: object) -> bool:
+        return node_id in self._queued
+
+    def add(self, task: SchedulableTask, *, order: int) -> None:
+        """Queue a ready task. *order* is its place in declaration order."""
+        token = next(self._tokens)
+        self._queued[task.node_id] = (token, task)
+        heapq.heappush(
+            self._ranked.setdefault(_footprint(task), []),
+            (-task.priority, order, token, task.node_id),
+        )
+        if task.concurrency_group is not None and task.concurrency_group_limit is not None:
+            self.group_limits[task.concurrency_group] = task.concurrency_group_limit
+
+    def discard(self, node_id: int) -> None:
+        """Forget a task that is no longer ready, if it is queued."""
+        self._queued.pop(node_id, None)
+
+    def take_candidates(self, *, budget: _Budget) -> tuple[list[_Candidate], int]:
+        """Remove and return the tasks an optimal selection could contain.
+
+        Returns
+        -------
+        tuple[list[_Candidate], int]
+            The candidates in declaration order, and how many footprints they
+            span. Those not selected go back with :meth:`put_back`.
+        """
+        taken: list[_Candidate] = []
+        footprints = 0
+        for footprint in list(self._ranked):
+            ranked = self._ranked[footprint]
+            limit = _most_at_once(footprint, budget=budget)
+            found = 0
+            while ranked and found < limit:
+                _, order, token, node_id = heapq.heappop(ranked)
+                queued = self._queued.get(node_id)
+                if queued is None or queued[0] != token:
+                    continue
+                del self._queued[node_id]
+                taken.append(_Candidate(order, queued[1]))
+                found += 1
+            if not ranked:
+                del self._ranked[footprint]
+            footprints += found > 0
+        taken.sort(key=lambda candidate: candidate.index)
+        return taken, footprints
+
+    def put_back(self, candidates: Iterable[_Candidate]) -> None:
+        """Queue again the candidates a selection did not take."""
+        for candidate in candidates:
+            self.add(candidate.task, order=candidate.index)
 
 
 def _take_while_fits(candidates: Iterable[_Candidate], *, budget: _Budget) -> list[_Candidate]:
@@ -346,9 +402,7 @@ _MAX_OBJECTIVE = 2**60
 _SOLVER_SECONDS = 1.0
 
 
-def _select_with_cp_sat(
-    *, candidates: list[_Candidate], ready_count: int, budget: _Budget
-) -> list[int] | None:
+def _select_with_cp_sat(*, candidates: list[_Candidate], budget: _Budget) -> list[int] | None:
     """Select among candidates of differing footprints with OR-Tools CP-SAT.
 
     Returns
@@ -381,7 +435,8 @@ def _select_with_cp_sat(
     most = min(budget.jobs, len(candidates))
     lowest_priority = min(task.priority for task in tasks)
     priorities = [task.priority - lowest_priority for task in tasks]
-    earliness = [ready_count - c.index for c in candidates]
+    latest = max(c.index for c in candidates)
+    earliness = [latest - c.index + 1 for c in candidates]
     priority_weight = most * max(earliness) + 1
     cores_weight = priority_weight * (most * max(priorities) + 1)
     count_weight = cores_weight * (min(budget.cores, sum(t.threads for t in tasks)) + 1)

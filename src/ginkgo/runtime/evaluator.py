@@ -80,7 +80,7 @@ from ginkgo.runtime.wait_index import WaitIndex
 from ginkgo.runtime.module_loader import resolve_module_file
 from ginkgo.runtime.event_values import render_value
 from ginkgo.runtime.rundir import RunDir, attempt_log_header
-from ginkgo.runtime.scheduler import ResourceLedger, SchedulableTask
+from ginkgo.runtime.scheduler import ReadyQueue, ResourceLedger, SchedulableTask
 from ginkgo.runtime.environment.secrets import (
     SecretResolver,
     collect_resolved_secret_values,
@@ -419,6 +419,7 @@ class ConcurrentEvaluator:
     )
     _loop_timings: LoopTimings = field(default_factory=LoopTimings, init=False, repr=False)
     _waits: WaitIndex = field(init=False, repr=False)
+    _ready: ReadyQueue = field(default_factory=ReadyQueue, init=False, repr=False)
     _self_check: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -644,7 +645,7 @@ class ConcurrentEvaluator:
                 self._validator.validate_declared_secrets(nodes=self.graph.nodes.values())
                 while True:
                     if self._self_check:
-                        self._waits.check()
+                        self._check_indexes()
                     if signals.exception is not None and self._failure is None:
                         self._failure = signals.exception
                         self._interrupt_running_work()
@@ -755,12 +756,22 @@ class ConcurrentEvaluator:
             self._waits.rewire(node_id)
         return registration.dependency_ids
 
+    def _on_state_change(self, node: NodeRun, previous: _NodeState) -> None:
+        """Keep the loop's indexes in step with a node that changed state."""
+        self._waits.state_changed(node, previous)
+        if previous == "ready":
+            self._ready.discard(node.node_id)
+        if node.state == "ready":
+            # Its footprint is settled by now: "ready" is the last thing
+            # preparation sets.
+            self._ready.add(self._footprint(node), order=self._waits.order(node))
+
     def _add_node_run(self, node: TaskNode) -> None:
         """Give a newly registered node its run state, and announce it."""
         run = NodeRun(
             node=node,
             display_label=node.display_label,
-            on_state_change=self._waits.state_changed,
+            on_state_change=self._on_state_change,
         )
         self._nodes[node.node_id] = run
         stdout_log = stderr_log = None
@@ -1009,14 +1020,8 @@ class ConcurrentEvaluator:
 
     def _dispatch_ready_nodes(self) -> None:
         """Submit a resource-feasible subset of ready nodes."""
-        with self._loop_timings.phase("ready_scan"):
-            ready_nodes = sorted(self._waits.ready.values(), key=self._waits.order)
-            footprints = [self._footprint(node) for node in ready_nodes]
-        if not ready_nodes:
-            return
-
         with self._loop_timings.phase("select"):
-            selected = self._ledger.select(footprints)
+            selected = self._ledger.select(self._ready)
 
         for node_id in selected:
             node = self._nodes[node_id]
@@ -1043,6 +1048,13 @@ class ConcurrentEvaluator:
                 continue
 
             self._start_task_execution(node=node)
+
+        # Selecting took these out of the queue. One that is still ready has
+        # to go back, or nothing would ever offer it again.
+        for node_id in selected:
+            node = self._nodes[node_id]
+            if node.state == "ready" and node_id not in self._ready:
+                self._ready.add(self._footprint(node), order=self._waits.order(node))
 
     def _stage_inputs(self, *, node: NodeRun) -> None:
         """Stage a node's remote inputs on the staging pool, then start it."""
@@ -1568,9 +1580,23 @@ class ConcurrentEvaluator:
         if not self._scan_finds_work():
             return False
         if self._self_check:
-            self._waits.check()
+            self._check_indexes()
         self._waits.rebuild()
+        self._ready = ReadyQueue()
+        for node in sorted(self._waits.ready.values(), key=self._waits.order):
+            self._ready.add(self._footprint(node), order=self._waits.order(node))
         return True
+
+    def _check_indexes(self) -> None:
+        """Raise if the loop's indexes disagree with a scan of every node."""
+        self._waits.check()
+        ready = {node_id for node_id, node in self._nodes.items() if node.state == "ready"}
+        queued = {node_id for node_id in ready if node_id in self._ready}
+        if queued != ready or len(self._ready) != len(ready):
+            raise AssertionError(
+                f"The ready queue holds {len(self._ready)} tasks, but the ready nodes are "
+                f"{sorted(ready)}; missing from the queue: {sorted(ready - queued)}"
+            )
 
     def _scan_finds_work(self) -> bool:
         """Return whether any node, looked at directly, has something due."""

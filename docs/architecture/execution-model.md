@@ -133,7 +133,9 @@ answers from what changed:
   counted the same way and offered for finalizing.
 - A node that fails or is skipped queues its dependents, and the skip sweep
   looks only at those.
-- Ready and retry-waiting nodes are kept as sets.
+- Retry-waiting nodes are kept as a set. Ready nodes are kept in the
+  `ReadyQueue` that dispatch selection reads (below), entered once when they
+  become ready and removed when they are selected or stop being ready.
 
 The counters are hints. A node the index offers is checked against its
 dependencies' actual states before the loop acts, so a counter that runs low
@@ -232,7 +234,7 @@ it found, so every dispatch used to disarm the scheduler's own `SignalMonitor`.
 the solve; without that, a Ctrl-C after the first wave terminated the process
 outright and the run stayed `running` in the ledger forever.
 
-**Dispatch selection.** Each cycle, `select_dispatch_subset`
+**Dispatch selection.** Each cycle, `ResourceLedger.select`
 (`runtime/scheduler.py`) picks the ready tasks to start, in a strict order of
 preference: dispatch as many as possible, then fill the core budget, then
 prefer higher priority, then prefer tasks declared earlier.
@@ -241,8 +243,15 @@ The ready set is reduced before anything is solved. Tasks with the same
 footprint (threads, memory, GPUs, concurrency group, custom demands) are
 interchangeable for every constraint, so an optimal selection takes each
 footprint's best-ranked members first and never more than fit at once. Only
-those are kept: a fan-out of 20,000 identical tasks becomes at most `jobs`
-candidates. Then:
+those are candidates: a fan-out of 20,000 identical tasks offers at most
+`jobs` of them.
+
+`ReadyQueue` holds the ready tasks that way, one heap per footprint ranked by
+priority then declaration order, so a selection reads the candidates off the
+tops of the heaps and does not look at the tasks behind them. Candidates
+leave the queue; those not selected go back. A task that stops being ready
+is forgotten, and its heap entry is dropped when it surfaces. With no job
+slot free, selection is skipped. Then:
 
 - one footprint left: its candidates are the answer;
 - every candidate fits at once: all are taken;
