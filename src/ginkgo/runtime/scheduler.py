@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Iterable
+from typing import Any, Iterable
 
 from ortools.sat.python import cp_model
 
@@ -152,10 +152,14 @@ def select_dispatch_subset(
 ) -> list[int]:
     """Select a feasible subset of ready tasks to dispatch.
 
+    The selection is the best one in a strict order of preference:
+    dispatch as many tasks as possible; then fill the core budget; then
+    prefer higher-priority tasks; then prefer tasks declared earlier.
+
     Parameters
     ----------
     ready_tasks : Iterable[SchedulableTask]
-        Ready tasks to choose from.
+        Ready tasks to choose from, in declaration order.
     jobs : int
         Maximum number of tasks to dispatch in this cycle.
     cores : int
@@ -184,75 +188,210 @@ def select_dispatch_subset(
     tasks = list(ready_tasks)
     # Only a missing jobs slot blocks everything. An exhausted core/memory/gpu
     # budget must not short-circuit: remote-placed tasks carry a zero local
-    # footprint and stay dispatchable; the CP-SAT constraints handle the rest.
+    # footprint and stay dispatchable; the constraints handle the rest.
     if jobs <= 0 or not tasks:
         return []
 
-    return _select_with_cp_sat(
-        tasks=tasks,
+    budget = _Budget(
         jobs=jobs,
-        cores=cores,
-        memory=memory,
-        gpus=gpus,
-        available_group_slots=available_group_slots or {},
-        custom_budgets=custom_budgets or {},
+        cores=max(0, cores),
+        memory=None if memory is None else max(0, memory),
+        gpus=max(0, gpus),
+        group_slots={
+            group: max(0, int(slot)) for group, slot in (available_group_slots or {}).items()
+        },
+        custom={name: max(0, int(value)) for name, value in (custom_budgets or {}).items()},
     )
+    candidates, footprints = _candidates(tasks=tasks, budget=budget)
+    if not candidates:
+        return []
+
+    # One footprint left: its ranked prefix, already cut to what fits, is the
+    # optimum. Otherwise, if every candidate fits at once, so is taking them all.
+    if footprints == 1 or len(_take_while_fits(candidates, budget=budget)) == len(candidates):
+        return [candidate.task.node_id for candidate in candidates]
+
+    selected = _select_with_cp_sat(candidates=candidates, ready_count=len(tasks), budget=budget)
+    if selected is None:
+        ranked = sorted(candidates, key=_rank)
+        selected = [c.task.node_id for c in _take_while_fits(ranked, budget=budget)]
+    return selected
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Budget:
+    """What one dispatch cycle may hand out. Every limit is non-negative."""
+
+    jobs: int
+    cores: int
+    memory: int | None
+    gpus: int
+    group_slots: Mapping[str, int]
+    custom: Mapping[str, int]
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """A ready task that could be dispatched, with its place in declaration order."""
+
+    index: int
+    task: SchedulableTask
+
+
+# What a task asks of every constraint. Two tasks with equal footprints are
+# interchangeable as far as feasibility goes.
+_Footprint = tuple[int, int, int, str | None, tuple[tuple[str, int], ...]]
+
+
+def _footprint(task: SchedulableTask) -> _Footprint:
+    return (
+        task.threads,
+        task.memory_gb,
+        task.gpu,
+        task.concurrency_group,
+        tuple(sorted(task.custom.items())),
+    )
+
+
+def _rank(candidate: _Candidate) -> tuple[int, int]:
+    """Order candidates best first: higher priority, then declared earlier."""
+    return (-candidate.task.priority, candidate.index)
+
+
+def _most_at_once(footprint: _Footprint, *, budget: _Budget) -> int:
+    """Return how many tasks of one footprint the budget could run together."""
+    threads, memory_gb, gpu, group, custom = footprint
+    limit = budget.jobs
+    if threads:
+        limit = min(limit, budget.cores // threads)
+    if budget.memory is not None and memory_gb:
+        limit = min(limit, budget.memory // memory_gb)
+    if gpu:
+        limit = min(limit, budget.gpus // gpu)
+    if group is not None and group in budget.group_slots:
+        limit = min(limit, budget.group_slots[group])
+    for name, demand in custom:
+        if demand and name in budget.custom:
+            limit = min(limit, budget.custom[name] // demand)
+    return limit
+
+
+def _candidates(*, tasks: list[SchedulableTask], budget: _Budget) -> tuple[list[_Candidate], int]:
+    """Cut the ready set down to the tasks an optimal selection could contain.
+
+    Tasks sharing a footprint differ only in priority and order, so an
+    optimal selection takes each footprint's best-ranked members first, and
+    never more of them than fit at once. A wide fan-out of identical tasks
+    reduces to at most ``jobs`` candidates however many are ready.
+
+    Returns
+    -------
+    tuple[list[_Candidate], int]
+        The candidates in declaration order, and how many footprints they span.
+    """
+    by_footprint: dict[_Footprint, list[_Candidate]] = {}
+    for index, task in enumerate(tasks):
+        by_footprint.setdefault(_footprint(task), []).append(_Candidate(index, task))
+
+    kept: list[_Candidate] = []
+    footprints = 0
+    for footprint, members in by_footprint.items():
+        limit = _most_at_once(footprint, budget=budget)
+        if limit <= 0:
+            continue
+        footprints += 1
+        if len(members) > limit:
+            members = sorted(members, key=_rank)[:limit]
+        kept.extend(members)
+    kept.sort(key=lambda candidate: candidate.index)
+    return kept, footprints
+
+
+def _take_while_fits(candidates: Iterable[_Candidate], *, budget: _Budget) -> list[_Candidate]:
+    """Take each candidate in turn that still fits beside those already taken."""
+    taken: list[_Candidate] = []
+    cores = memory = gpus = 0
+    groups: Counter[str] = Counter()
+    custom: Counter[str] = Counter()
+    for candidate in candidates:
+        task = candidate.task
+        if len(taken) >= budget.jobs:
+            break
+        if cores + task.threads > budget.cores or gpus + task.gpu > budget.gpus:
+            continue
+        if budget.memory is not None and memory + task.memory_gb > budget.memory:
+            continue
+        group = task.concurrency_group
+        if group in budget.group_slots and groups[group] >= budget.group_slots[group]:
+            continue
+        if any(
+            name in budget.custom and custom[name] + demand > budget.custom[name]
+            for name, demand in task.custom.items()
+        ):
+            continue
+        taken.append(candidate)
+        cores += task.threads
+        memory += task.memory_gb
+        gpus += task.gpu
+        if group is not None:
+            groups[group] += 1
+        custom.update(task.custom)
+    return taken
+
+
+# CP-SAT works in 64-bit integers; the objective is kept well inside them.
+_MAX_OBJECTIVE = 2**60
+# A selection is made on every dispatch, so a model the solver cannot finish
+# quickly is not worth waiting for: the ranked fallback is always feasible.
+_SOLVER_SECONDS = 1.0
 
 
 def _select_with_cp_sat(
-    *,
-    tasks: list[SchedulableTask],
-    jobs: int,
-    cores: int,
-    memory: int | None,
-    gpus: int,
-    available_group_slots: dict[str, int],
-    custom_budgets: Mapping[str, int],
-) -> list[int]:
-    """Select tasks using OR-Tools CP-SAT when available."""
+    *, candidates: list[_Candidate], ready_count: int, budget: _Budget
+) -> list[int] | None:
+    """Select among candidates of differing footprints with OR-Tools CP-SAT.
+
+    Returns
+    -------
+    list[int] | None
+        The selected task identifiers, or ``None`` when the solver could not
+        be used or found nothing in time.
+    """
     model = cp_model.CpModel()
-    selected = {task.node_id: model.NewBoolVar(f"task_{task.node_id}") for task in tasks}
+    chosen = [model.NewBoolVar(f"task_{c.task.node_id}") for c in candidates]
+    tasks = [c.task for c in candidates]
 
-    model.Add(sum(selected.values()) <= jobs)
-    model.Add(sum(task.threads * selected[task.node_id] for task in tasks) <= max(0, cores))
-    if memory is not None:
-        model.Add(sum(task.memory_gb * selected[task.node_id] for task in tasks) <= max(0, memory))
-    model.Add(sum(task.gpu * selected[task.node_id] for task in tasks) <= max(0, gpus))
+    def total(weights: Iterable[int]) -> Any:
+        return sum(weight * var for weight, var in zip(weights, chosen, strict=True))
 
-    # One weighted-sum constraint per budgeted user-defined dimension.
-    for dimension, budget in custom_budgets.items():
-        model.Add(
-            sum(task.custom.get(dimension, 0) * selected[task.node_id] for task in tasks)
-            <= max(0, int(budget))
-        )
+    model.Add(sum(chosen) <= budget.jobs)
+    model.Add(total(task.threads for task in tasks) <= budget.cores)
+    if budget.memory is not None:
+        model.Add(total(task.memory_gb for task in tasks) <= budget.memory)
+    model.Add(total(task.gpu for task in tasks) <= budget.gpus)
+    for name, limit in budget.custom.items():
+        model.Add(total(task.custom.get(name, 0) for task in tasks) <= limit)
+    for group, slot in budget.group_slots.items():
+        model.Add(total(int(task.concurrency_group == group) for task in tasks) <= slot)
 
-    # Per-group concurrency limits — each named group consumes one slot per
-    # selected task; tasks already in flight have already been deducted from
-    # the caller-provided remaining budget.
-    grouped: dict[str, list[SchedulableTask]] = {}
-    for task in tasks:
-        if task.concurrency_group is None:
-            continue
-        grouped.setdefault(task.concurrency_group, []).append(task)
-    for group_id, group_tasks in grouped.items():
-        slot = available_group_slots.get(group_id)
-        if slot is None:
-            continue
-        model.Add(sum(selected[task.node_id] for task in group_tasks) <= max(0, int(slot)))
-
-    total_selected = sum(selected.values())
-    total_cores = sum(task.threads * selected[task.node_id] for task in tasks)
-    priority_sum = sum(task.priority * selected[task.node_id] for task in tasks)
-    order_bias = sum(
-        (len(tasks) - index) * selected[task.node_id] for index, task in enumerate(tasks)
-    )
-    # Weights establish a strict lexicographic preference:
-    # (1) dispatch as many tasks as possible,
-    # (2) fill the core budget,
-    # (3) prefer higher-priority tasks when (1) and (2) are tied,
-    # (4) break remaining ties in declaration order.
+    # One weighted sum, with each tier's weight larger than everything the
+    # tiers below it can add up to, so a lower tier only ever breaks a tie in
+    # the one above. Fixed weights do not do that: a tier's reach grows with
+    # the ready set, and overtakes the tier above it.
+    most = min(budget.jobs, len(candidates))
+    lowest_priority = min(task.priority for task in tasks)
+    priorities = [task.priority - lowest_priority for task in tasks]
+    earliness = [ready_count - c.index for c in candidates]
+    priority_weight = most * max(earliness) + 1
+    cores_weight = priority_weight * (most * max(priorities) + 1)
+    count_weight = cores_weight * (min(budget.cores, sum(t.threads for t in tasks)) + 1)
+    if count_weight * (most + 1) >= _MAX_OBJECTIVE:
+        return None
     model.Maximize(
-        total_selected * 10_000_000 + total_cores * 10_000 + priority_sum * 100 + order_bias
+        count_weight * sum(chosen)
+        + cores_weight * total(task.threads for task in tasks)
+        + priority_weight * total(priorities)
+        + total(earliness)
     )
 
     solver = cp_model.CpSolver()
@@ -261,8 +400,7 @@ def _select_with_cp_sat(
     # disarmed the run's interrupt handler, and a Ctrl-C landing mid-solve
     # only stopped the solve. Left alone, the interrupt reaches the run.
     solver.parameters.catch_sigint_signal = False
-    status = solver.Solve(model)
-    if status not in {cp_model.OPTIMAL, cp_model.FEASIBLE}:
-        return []
-
-    return [task.node_id for task in tasks if solver.Value(selected[task.node_id])]
+    solver.parameters.max_time_in_seconds = _SOLVER_SECONDS
+    if solver.Solve(model) not in {cp_model.OPTIMAL, cp_model.FEASIBLE}:
+        return None
+    return [task.node_id for task, var in zip(tasks, chosen, strict=True) if solver.Value(var)]
