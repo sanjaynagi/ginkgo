@@ -89,7 +89,7 @@ def run_scale_benchmarks(
     workspace_root: Path,
     timeout: float | None = None,
     keep_workspaces: bool = False,
-) -> Path:
+) -> tuple[Path, list[ScaleRecord]]:
     """Run every shape at every size and write the records as JSON.
 
     Each shape and size gets a fresh workspace. The cold run comes first and
@@ -98,8 +98,8 @@ def run_scale_benchmarks(
 
     Returns
     -------
-    Path
-        The written results file.
+    tuple[Path, list[ScaleRecord]]
+        The written results file, and the records in it.
     """
     records: list[ScaleRecord] = []
     for shape in shapes:
@@ -148,7 +148,7 @@ def run_scale_benchmarks(
     console = Console(file=sys.stdout, force_terminal=False, no_color=True, width=_REPORT_WIDTH)
     console.print(render_summary(records=records))
     console.print(render_loop_breakdown(records=records))
-    return results_path
+    return results_path, records
 
 
 def _fresh_workspace(*, root: Path, shape: str, size: int) -> Path:
@@ -264,6 +264,44 @@ def marginal_ms_per_task(*, record: ScaleRecord, records: list[ScaleRecord]) -> 
     previous = max(smaller, key=lambda peer: peer.task_count)
     added_tasks = record.task_count - previous.task_count
     return (record.wall_seconds - previous.wall_seconds) / added_tasks * 1000
+
+
+def growth_violations(*, records: list[ScaleRecord], max_growth: float) -> list[str]:
+    """Return a message for each run whose cost per task grew with the graph.
+
+    A run passes when each task it added over the next size down cost no more
+    than *max_growth* times what a task cost at that smaller size. Both sides
+    come from the same machine minutes apart, so the comparison holds on a
+    slow or noisy runner where a fixed budget in milliseconds would not. The
+    smaller size's figure includes start-up, which only loosens the bound.
+
+    A run that did not succeed is a violation too: it has no cost to compare.
+    """
+    violations = []
+    for record in records:
+        name = f"{record.shape} {record.mode} at {record.task_count or record.requested_tasks:,}"
+        if record.status != "succeeded":
+            violations.append(f"{name}: {record.status}")
+            continue
+        marginal = marginal_ms_per_task(record=record, records=records)
+        if marginal is None:
+            continue
+        smaller = max(
+            (
+                peer
+                for peer in records
+                if (peer.shape, peer.mode, peer.status) == (record.shape, record.mode, "succeeded")
+                and 0 < peer.task_count < record.task_count
+            ),
+            key=lambda peer: peer.task_count,
+        )
+        assert smaller.ms_per_task is not None
+        if marginal > max_growth * smaller.ms_per_task:
+            violations.append(
+                f"{name}: each added task cost {marginal:.2f} ms, over {max_growth:g}x the "
+                f"{smaller.ms_per_task:.2f} ms a task cost at {smaller.task_count:,}"
+            )
+    return violations
 
 
 def render_summary(*, records: list[ScaleRecord]) -> Table:

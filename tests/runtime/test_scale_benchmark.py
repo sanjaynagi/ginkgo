@@ -11,6 +11,7 @@ import pytest
 from benchmarks.scale.harness import (
     SHAPES,
     ScaleRecord,
+    growth_violations,
     marginal_ms_per_task,
     run_scale_benchmarks,
 )
@@ -52,8 +53,27 @@ def test_marginal_cost_compares_against_the_next_size_down() -> None:
     assert marginal_ms_per_task(record=failed, records=records) is None
 
 
+def _timed(*, tasks: int, seconds: float, **fields) -> ScaleRecord:
+    return _record(tasks=tasks, seconds=seconds, ms_per_task=seconds / tasks * 1000, **fields)
+
+
+def test_growth_is_measured_against_the_cost_at_the_size_below() -> None:
+    # 10 ms a task at 1,000; the next 3,000 cost 10 ms each, then 8,000 cost 25 ms each.
+    linear = [_timed(tasks=1000, seconds=10.0), _timed(tasks=4000, seconds=40.0)]
+    grown = _timed(tasks=12_000, seconds=240.0)
+    timed_out = _record(tasks=4000, seconds=1200.0, status="timeout", mode="cached")
+
+    assert growth_violations(records=linear, max_growth=1.5) == []
+    assert growth_violations(records=[*linear, grown], max_growth=3.0) == []
+    assert growth_violations(records=[*linear, grown, timed_out], max_growth=1.5) == [
+        "fanout cold at 12,000: each added task cost 25.00 ms, over 1.5x the 10.00 ms "
+        "a task cost at 4,000",
+        "fanout cached at 4,000: timeout",
+    ]
+
+
 def test_every_shape_runs_cold_then_fully_cached(tmp_path: Path) -> None:
-    results_path = run_scale_benchmarks(
+    results_path, _ = run_scale_benchmarks(
         shapes=list(SHAPES),
         sizes=[41],
         modes=["cold", "cached"],

@@ -30,7 +30,9 @@ def heavy(i: int) -> file:
 @task(kind="shell")
 def gather(light_parts: list[file], medium_parts: list[file], heavy_parts: list[file]) -> file:
     out = "results/final.txt"
-    return shell(cmd=f"cat results/*/*.txt > {out}", output=out)
+    return shell(
+        cmd=f"find results -mindepth 2 -name '*.txt' -exec cat {{}} + > {out}", output=out
+    )
 
 
 @flow

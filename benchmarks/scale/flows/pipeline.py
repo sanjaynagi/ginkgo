@@ -18,7 +18,9 @@ def step(sample: int, depth: int, previous: file | None = None) -> file:
 @task(kind="shell")
 def gather(parts: list[file]) -> file:
     out = "results/final.txt"
-    return shell(cmd=f"cat results/{DEPTH - 1}/*.txt > {out}", output=out)
+    return shell(
+        cmd=f"find results/{DEPTH - 1} -name '*.txt' -exec cat {{}} + > {out}", output=out
+    )
 
 
 @flow

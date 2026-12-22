@@ -6,7 +6,13 @@ import argparse
 from pathlib import Path
 import sys
 
-from benchmarks.scale.harness import MODES, REPO_ROOT, SHAPES, run_scale_benchmarks
+from benchmarks.scale.harness import (
+    MODES,
+    REPO_ROOT,
+    SHAPES,
+    growth_violations,
+    run_scale_benchmarks,
+)
 
 
 def main() -> int:
@@ -15,7 +21,7 @@ def main() -> int:
     if argv[:1] == ["--"]:
         argv = argv[1:]
     args = _build_parser().parse_args(argv)
-    run_scale_benchmarks(
+    _, records = run_scale_benchmarks(
         shapes=args.shapes,
         sizes=args.sizes,
         modes=args.modes,
@@ -25,7 +31,12 @@ def main() -> int:
         timeout=args.timeout,
         keep_workspaces=args.keep_workspaces,
     )
-    return 0
+    if args.max_growth is None:
+        return 0
+    violations = growth_violations(records=records, max_growth=args.max_growth)
+    for violation in violations:
+        print(f"FAIL {violation}", file=sys.stderr)
+    return 1 if violations else 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -42,6 +53,15 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--jobs", type=int, default=8, help="Job and core budget for each run.")
     parser.add_argument(
         "--timeout", type=float, default=None, help="Seconds after which a run is abandoned."
+    )
+    parser.add_argument(
+        "--max-growth",
+        type=float,
+        default=None,
+        help=(
+            "Fail when a task added over the next size down costs more than this many "
+            "times what a task cost at that size, or when a run does not succeed."
+        ),
     )
     parser.add_argument("--results-root", type=Path, default=Path("benchmarks/results/scale"))
     parser.add_argument(
