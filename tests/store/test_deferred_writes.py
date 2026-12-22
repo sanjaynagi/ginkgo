@@ -469,3 +469,18 @@ def test_cached_task_ends_wait_for_the_batch(
 
     assert sum(commits) == 40
     assert len(commits) < 10
+
+
+def test_a_stored_event_is_what_its_payload_would_have_made() -> None:
+    event = TaskCompleted(
+        run_id="run-1",
+        task_id="task_0001",
+        task_name="demo",
+        attempt=2,
+        cache_key="k1",
+        status="cached",
+        outputs=[{"path": "out.txt", "nested": {"a": [1, 2]}}],
+    )
+    payload = event.to_payload()
+
+    assert stored_event(event).fields() == payload

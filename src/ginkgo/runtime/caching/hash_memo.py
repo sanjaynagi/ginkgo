@@ -75,16 +75,15 @@ class HashMemo:
         str
             Hex-encoded BLAKE3 digest.
         """
-        resolved = path.resolve()
-        return self.hash_stated_file(resolved, resolved.stat())
+        # A stat follows symlinks itself, so the path need not be resolved.
+        return self.hash_stated_file(path, path.stat())
 
-    def hash_stated_file(self, resolved: Path, st: os.stat_result) -> str:
-        """Return the digest of a resolved path whose stat the caller holds.
+    def hash_stated_file(self, path: Path, st: os.stat_result) -> str:
+        """Return the digest of a file whose stat the caller holds.
 
-        The same answer as :meth:`hash_file`, without resolving or statting
-        the path again.
+        The same answer as :meth:`hash_file`, without statting the path
+        again. *st* must be a stat that followed symlinks.
         """
-        path = resolved
         key = _stat_key(st)
         with self._lock:
             cached = self._file_cache.get(key)
@@ -147,8 +146,7 @@ class HashMemo:
         digest : str
             The BLAKE3 hex digest.
         """
-        resolved = path.resolve()
-        key = _stat_key_for(resolved)
+        key = _stat_key_for(path)
         with self._lock:
             self._file_cache[key] = digest
 
@@ -187,9 +185,9 @@ def _fingerprint(key: _StatKey) -> str:
     return f"{key.device}:{key.inode}:{key.size}:{key.mtime_ns}"
 
 
-def _stat_key_for(resolved_path: Path) -> _StatKey:
-    """Build a stat key from a resolved (non-symlink) path."""
-    return _stat_key(resolved_path.stat())
+def _stat_key_for(path: Path) -> _StatKey:
+    """Build a stat key for the file *path* names, following symlinks."""
+    return _stat_key(path.stat())
 
 
 def _stat_key(st: os.stat_result) -> _StatKey:

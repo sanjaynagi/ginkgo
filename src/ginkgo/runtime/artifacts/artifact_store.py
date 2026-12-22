@@ -347,7 +347,9 @@ class LocalArtifactStore:
         self._record_materialization(path=dest_path, artifact_id=artifact_id)
         return True
 
-    def restock(self, *, artifact_id: str, path: Path) -> None:
+    def restock(
+        self, *, artifact_id: str, path: Path, record: ArtifactRecord | None = None
+    ) -> None:
         """Store *path* again when the stored bytes of *artifact_id* are gone.
 
         For a cache hit whose outputs are intact but whose ``artifacts/``
@@ -361,8 +363,11 @@ class LocalArtifactStore:
             The artifact *path* matches.
         path : Path
             The working-tree copy to store from.
+        record : ArtifactRecord | None
+            The artifact's record, when the caller has just read it.
         """
-        record = self._load_record(artifact_id=artifact_id)
+        if record is None:
+            record = self._load_record(artifact_id=artifact_id)
         if record.kind == "blob":
             missing = not self._blob_path(record).exists()
         else:
@@ -373,12 +378,18 @@ class LocalArtifactStore:
         if missing:
             self.store(src_path=path, src_is_readonly=False)
 
-    def matches(self, *, artifact_id: str, path: Path) -> bool:
-        """Return whether *path* matches the stored artifact content."""
+    def matches(
+        self, *, artifact_id: str, path: Path, record: ArtifactRecord | None = None
+    ) -> bool:
+        """Return whether *path* matches the stored artifact content.
+
+        *record* is the artifact's record, when the caller has just read it.
+        """
         if not path.exists():
             return False
 
-        record = self._load_record(artifact_id=artifact_id)
+        if record is None:
+            record = self._load_record(artifact_id=artifact_id)
         if record.kind == "blob":
             if not path.is_file():
                 return False

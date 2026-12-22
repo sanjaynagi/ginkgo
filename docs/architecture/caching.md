@@ -87,6 +87,11 @@ environment check, output validation, the digests passed downstream, the
 runner extras replayed and the outputs reported; the `CacheHit` carries the
 artifact ids and extras to the evaluator. A re-run of a large workflow is
 almost entirely hits, so each extra read is paid once per task.
+Validating an output likewise reads its artifact row once, for the presence
+check, the match and the restock.
+
+Where only a stat is wanted (`HashMemo.hash_file`, the stat fingerprint) a
+path is not resolved first, since a stat follows symlinks itself.
 
 ## Remembering digests between runs
 

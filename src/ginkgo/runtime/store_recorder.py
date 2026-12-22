@@ -12,6 +12,7 @@ manifest the run directory keeps.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +35,9 @@ __all__ = ["StoreRecorder", "stored_event"]
 # twice.
 _IGNORED = frozenset({"task_log"})
 
+# Each event class's field names, worked out once.
+_FIELD_NAMES: dict[type, tuple[str, ...]] = {}
+
 # After these, the recorder commits and hands the events to its committed
 # handlers. The terminal events are where a reader has something new to read;
 # ``run_started`` is here so a committed-event subscriber hears that the run
@@ -54,7 +58,12 @@ def stored_event(event: GinkgoEvent) -> StoredEvent:
     StoredEvent
         The row, with the filtered columns lifted out of the payload.
     """
-    payload = event.to_payload()
+    # The fields as they are, not a deep copy: only top-level keys are removed
+    # below, and the JSON encoder walks what is nested.
+    names = _FIELD_NAMES.get(type(event))
+    if names is None:
+        names = _FIELD_NAMES[type(event)] = tuple(f.name for f in dataclasses.fields(event))
+    payload = {name: getattr(event, name) for name in names}
     # Each is stored once, in its column; StoredEvent.fields puts them back.
     task_id = _column(payload, "task_id")
     attempt = payload.get("attempt") if isinstance(payload.get("attempt"), int) else None
@@ -70,7 +79,7 @@ def stored_event(event: GinkgoEvent) -> StoredEvent:
         task_id=task_id,
         attempt=attempt,
         cache_key=cache_key,
-        payload=json.dumps(payload, sort_keys=True, default=str),
+        payload=json.dumps(payload, sort_keys=True, default=_encode_other),
     )
 
 
@@ -208,6 +217,13 @@ class StoreRecorder:
                         )
                     ]
                 )
+
+
+def _encode_other(value: Any) -> Any:
+    """Encode what JSON has no form for, as ``to_payload`` would have left it."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    return str(value)
 
 
 def _column(payload: dict[str, Any], key: str) -> str | None:
