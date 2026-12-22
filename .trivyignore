@@ -8,3 +8,7 @@
 CVE-2026-116587 exp:2027-01-31
 CVE-2026-78661 exp:2027-01-31
 CVE-2026-111943 exp:2027-01-31
+
+# rclone (current release), in Dockerfile.worker-fuse: golang.org/x/net 0.62.0
+# its binary is built with. Fixed by an rclone release built with x/net 0.64.0.
+CVE-2026-97044 exp:2027-01-31
