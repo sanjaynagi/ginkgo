@@ -44,6 +44,7 @@ from ginkgo.runtime.task_validation import (
 from ginkgo.core.hashing import hash_bytes, hash_directory, hash_file, hash_str
 from ginkgo.formatting import now_iso
 from ginkgo.runtime.caching.index import CacheEntry, CacheIndex
+from ginkgo.store.errors import StoreError
 from ginkgo.store.jsonio import dumps_or_none
 from ginkgo.runtime.environment.secrets import redact_value, secret_identity
 from ginkgo.runtime.artifacts.value_codec import (
@@ -830,7 +831,9 @@ class CacheStore:
             ):
                 if path.is_file():
                     self.hash_memo.hash_file(path)
-        except (OSError, TypeError, ValueError):
+        except (OSError, TypeError, ValueError, StoreError):
+            # A digest the index could not remember, a locked database say,
+            # is no reason to fail a task whose command succeeded.
             return
 
     def _output_paths(

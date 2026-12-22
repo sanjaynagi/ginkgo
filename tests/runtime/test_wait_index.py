@@ -132,6 +132,27 @@ class TestSafetyNet:
         assert [node.node_id for node in offered if node] == [evaluator.graph.node_id_for(inner)]
         assert waits._unmet[outer_id] == 1
 
+    def test_a_completion_that_is_taken_back_is_counted_back_on(self) -> None:
+        evaluator = ConcurrentEvaluator(jobs=1, cores=1)
+        inner = step(value=0)
+        outer = step(value=inner)
+        evaluator.build_graph(outer)
+        waits = evaluator._waits
+        inner_node = evaluator.task_nodes[evaluator.graph.node_id_for(inner)]
+        outer_id = evaluator.graph.node_id_for(outer)
+        waits.set_root([inner_node.node_id])
+
+        inner_node.state = "completed"
+        assert waits.root_resolved
+        assert waits._unmet[outer_id] == 0
+
+        # Reporting the completion failed, and the node was failed after all.
+        inner_node.state = "failed"
+
+        assert not waits.root_resolved
+        assert waits._unmet[outer_id] == 1
+        waits.check()
+
 
 def test_a_failure_ignored_during_preparation_skips_its_dependents() -> None:
     # The path only turns out not to exist once the task that names it has run.

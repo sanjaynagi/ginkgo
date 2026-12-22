@@ -101,6 +101,13 @@ class WaitIndex:
         """Record that *node* left the *previous* state for its current one."""
         node_id = node.node_id
         state = node.state
+        if previous == "completed" and state != "completed":
+            # Completion is counted off everything that waited on the node,
+            # and nothing here counts it back on. It is only undone when
+            # reporting the completion itself failed, so start again from
+            # the nodes' states.
+            self.rebuild()
+            return
         if previous == "ready":
             self.ready.pop(node_id, None)
         elif previous == "waiting_retry":

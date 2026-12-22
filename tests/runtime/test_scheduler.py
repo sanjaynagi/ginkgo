@@ -207,6 +207,32 @@ class TestSelectionIsOptimal:
 
         assert selected is None
 
+    def test_a_huge_ready_set_with_a_wide_priority_spread_still_fills_the_budget(self) -> None:
+        # The weights once scaled with the whole ready set, which put this
+        # past what the solver takes; the fallback then started a quarter.
+        ready = [_task(i, threads=4, priority=1000) for i in range(50_000)]
+        ready += [_task(50_000 + i, priority=-1000) for i in range(50_000)]
+
+        selected = select_dispatch_subset(ready_tasks=ready, jobs=400, cores=400)
+
+        assert len(selected) == 400
+
+    def test_without_the_solver_as_many_tasks_as_fit_are_still_started(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(scheduler, "_select_with_cp_sat", lambda **_: None)
+        ready = [_task(0, threads=4, priority=10), *(_task(i) for i in range(1, 5))]
+
+        assert sorted(select_dispatch_subset(ready_tasks=ready, jobs=4, cores=4)) == [1, 2, 3, 4]
+
+    def test_without_the_solver_rank_decides_between_equal_counts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(scheduler, "_select_with_cp_sat", lambda **_: None)
+        ready = [_task(0, threads=2), _task(1, threads=3, priority=5), _task(2, threads=2)]
+
+        assert select_dispatch_subset(ready_tasks=ready, jobs=1, cores=4) == [1]
+
 
 class TestResourceLedger:
     def test_held_cores_and_jobs_are_not_offered_until_released(self) -> None:

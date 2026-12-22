@@ -31,12 +31,18 @@ def main() -> int:
         timeout=args.timeout,
         keep_workspaces=args.keep_workspaces,
     )
-    if args.max_growth is None:
-        return 0
-    violations = growth_violations(records=records, max_growth=args.max_growth)
-    for violation in violations:
-        print(f"FAIL {violation}", file=sys.stderr)
-    return 1 if violations else 0
+    # Timings are reported, not gated, unless a growth limit is given. A run
+    # that did not succeed is a failure either way: it measured nothing.
+    failures = [
+        f"{record.shape} at {record.requested_tasks:,} tasks ({record.mode}): {record.status}"
+        for record in records
+        if record.status != "succeeded"
+    ]
+    if args.max_growth is not None:
+        failures = growth_violations(records=records, max_growth=args.max_growth)
+    for failure in failures:
+        print(f"FAIL {failure}", file=sys.stderr)
+    return 1 if failures else 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
