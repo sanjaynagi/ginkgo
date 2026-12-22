@@ -120,6 +120,7 @@ py313 = ["dev", "plugins", "py313"]
 test = "pytest tests/ plugins/ -v"
 test-core = "pytest tests/ -v"
 benchmark = ".pixi/envs/default/bin/python -m benchmarks.run"
+benchmark-scale = ".pixi/envs/default/bin/python -m benchmarks.scale.run"
 lint = "ruff check src/ginkgo/ tests/ benchmarks/ plugins/"
 format = "ruff format src/ginkgo/ tests/ benchmarks/ plugins/"
 format-check = "ruff format --check src/ginkgo/ tests/ benchmarks/ plugins/"
