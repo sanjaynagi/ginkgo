@@ -194,7 +194,7 @@ without per-workflow boilerplate.
 `max_concurrent=N` argument that caps how many branches from a single
 fan-out may run simultaneously, independent of the global `--jobs` and
 `--cores` budgets. The scheduler tracks one ephemeral concurrency group per
-fan-out and enforces the limit in the CP-SAT selection model alongside
+fan-out and enforces the limit in dispatch selection alongside
 cores, jobs, and memory constraints.
 
 **Interrupt handling around CP-SAT.** CP-SAT installs an interrupt handler
@@ -204,10 +204,36 @@ it found, so every dispatch used to disarm the scheduler's own `SignalMonitor`.
 the solve; without that, a Ctrl-C after the first wave terminated the process
 outright and the run stayed `running` in the ledger forever.
 
+**Dispatch selection.** Each cycle, `select_dispatch_subset`
+(`runtime/scheduler.py`) picks the ready tasks to start, in a strict order of
+preference: dispatch as many as possible, then fill the core budget, then
+prefer higher priority, then prefer tasks declared earlier.
+
+The ready set is reduced before anything is solved. Tasks with the same
+footprint (threads, memory, GPUs, concurrency group, custom demands) are
+interchangeable for every constraint, so an optimal selection takes each
+footprint's best-ranked members first and never more than fit at once. Only
+those are kept: a fan-out of 20,000 identical tasks becomes at most `jobs`
+candidates. Then:
+
+- one footprint left: its candidates are the answer;
+- every candidate fits at once: all are taken;
+- otherwise CP-SAT chooses among the candidates, at most footprints × jobs of
+  them.
+
+The CP-SAT objective is one weighted sum whose weights are computed from the
+candidates on each solve, each tier's weight exceeding everything the tiers
+below can total. Fixed weights do not hold the order: a tier's reach grows
+with the ready set, and with more than 100 ready tasks declaration order
+used to outweigh priority. The solve has a one-second limit. If it returns
+nothing, or the weights would not fit in 64 bits, the selection falls back to
+taking candidates in rank order while they fit, which is feasible but not
+always the largest.
+
 **Task priority.** `@task(priority=N)` declares a relative dispatch priority
 (range `[-1000, 1000]`, default `0`). When several tasks are ready
-simultaneously and contend for the same resources, the CP-SAT selection
-model prefers higher-priority tasks. Priority is a strict tiebreaker: it
+simultaneously and contend for the same resources, selection prefers
+higher-priority tasks. Priority is a strict tiebreaker: it
 never overrides the scheduler's primary objective of dispatching as many
 ready tasks as possible, nor its secondary objective of filling the core
 budget. Workloads that do not set `priority` are unaffected.
