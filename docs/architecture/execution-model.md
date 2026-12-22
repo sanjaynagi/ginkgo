@@ -148,6 +148,20 @@ runs with it set.
 Registration walks the expressions with its own stack, not recursion, so the
 depth of a chain of tasks is not limited by the interpreter's recursion limit.
 
+**What the scheduler thread costs.** Every thread in the run shares one
+interpreter lock. The scheduler thread gives it up on each file-system or
+database call and must win it back from the threads running shell tasks, so
+a call that takes microseconds alone takes far longer in a busy run: hashing
+a small file is about 150 times slower with 32 threads starting subprocesses
+beside it. The scheduler's cost per task is therefore counted in such calls,
+and work that makes many of them belongs on the thread that ran the task:
+
+- A runner thread hashes the outputs its task wrote before handing the
+  result back (`CacheStore.warm_output_hashes`), so storing them on the
+  scheduler thread finds each digest in the memo.
+- A pass's cache-index writes are held and committed together; see
+  [Provenance Store](store.md).
+
 **Failure policy.** By default a failure its retries cannot absorb is fatal:
 the evaluator keeps it, stops preparing and dispatching new work, lets
 in-flight tasks drain, and re-raises it. `ginkgo run` reports it and exits 1.

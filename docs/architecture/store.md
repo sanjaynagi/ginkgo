@@ -219,6 +219,11 @@ payload has no such key and replays unchanged. `task_skipped` is in
 `TERMINAL_EVENTS`, so the writer commits after it and a reader sees it at
 once.
 
+A batch holding a terminal event commits as soon as no further event is
+already queued behind it. A quiet run therefore commits each task's end
+immediately; a run whose tasks end faster than they can be written commits
+them many to a transaction, still within the 256-event and 50 ms bounds.
+
 The direct indexes are the other writer, and they hold their own connection. A
 cache save is synchronous — the `load` that follows it must see the row — while
 the writer's queue is asynchronous and its connection belongs to its thread;
@@ -227,6 +232,36 @@ inventing a second protocol for it to carry. Two connections over one WAL
 database is what WAL is for, and every direct write is an `INSERT OR IGNORE` on
 a content-addressed key or an idempotent upsert, so the two writers cannot
 produce a row that disagrees with itself.
+
+**Writers take turns in-process.** The writer thread and the direct indexes
+are separate connections in one process. Left to SQLite, the one that finds
+the database locked sleeps and retries in steps much longer than the commit
+it waits for. `SqliteStore.transaction()` therefore takes a per-database
+`threading.Lock` before `BEGIN IMMEDIATE`, so a waiting writer starts the
+moment the other commits. It waits no longer than `busy_timeout` and then
+raises `StoreLockedError`, as before. Writers in other processes still meet
+at SQLite's lock.
+
+**Held writes.** Inside `DirectIndex.deferring_writes()` a write is kept in
+memory and the block's writes are committed in one transaction when it ends,
+raised or not. A read through the index commits what is held first, so the
+index never answers without what it was told; `_MAX_HELD_OPS` bounds what is
+kept. Two refinements keep a pass over many finished tasks to one
+transaction:
+
+- `CacheIndex` keeps the digests and artifact records among its held writes,
+  and answers `digest()` and `artifact()` from them. Those are the two reads
+  a task's completion makes, and neither then forces a commit. A held
+  artifact is kept as the row will read once written, since the upsert keeps
+  the first `created_at` and a known `remote_uri`.
+- A write nothing reads back through the index, `record_hit`'s counters, is
+  marked `read_back=False`: no read commits it early.
+
+The evaluator opens a block around each scheduler pass's completions, its
+preparations and its finalizations, so a pass's cache rows are committed
+before anything it readied is dispatched. Another connection sees a pass's
+rows when the pass ends. A process killed mid-pass loses the rows still
+held: the tasks they belong to are not cached and run again.
 
 A workspace with no database is opened with `query.open(missing_ok=True)` and
 reads an empty in-memory ledger rather than creating a file, so `why`,
