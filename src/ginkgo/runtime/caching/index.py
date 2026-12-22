@@ -22,6 +22,7 @@ construction.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from dataclasses import replace
 from collections.abc import Mapping, Sequence
@@ -166,10 +167,13 @@ class CacheIndex(DirectIndex):
         # a task's completion makes can be answered without committing them.
         self._held_digests: dict[tuple[str, str], str] = {}
         self._held_artifacts: dict[str, ArtifactRecord] = {}
+        # Artifact ids found to have no row while writes are being held.
+        self._absent_artifacts: set[str] = set()
 
     def _on_flush(self) -> None:
         self._held_digests.clear()
         self._held_artifacts.clear()
+        self._absent_artifacts.clear()
 
     def close(self) -> None:
         """Flush what was deferred and release the connection.
@@ -355,6 +359,7 @@ class CacheIndex(DirectIndex):
         """
         with self._lock:
             prior = self.artifact(record.artifact_id) if self._deferring else None
+            self._absent_artifacts.discard(record.artifact_id)
             self._write(
                 ProjectionOp(
                     sql=_INSERT_ARTIFACT,
@@ -390,11 +395,18 @@ class CacheIndex(DirectIndex):
             held = self._held_artifacts.get(artifact_id)
             if held is not None:
                 return held
+            if artifact_id in self._absent_artifacts:
+                return None
             rows = self._query(
                 f"SELECT {_ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_id = ?",  # noqa: S608
                 (artifact_id,),
                 sees_held_writes=True,
             )
+            if not rows and self._deferring:
+                # Storing one new file asks this three times over. Another
+                # process may add the row before the block ends; the upsert
+                # this index then makes still merges with it correctly.
+                self._absent_artifacts.add(artifact_id)
         if not rows:
             return None
         row = rows[0]
@@ -449,17 +461,27 @@ class CacheIndex(DirectIndex):
 
     # -- materializations ----------------------------------------------------
 
-    def record_materialization(self, *, path: Path, artifact_id: str) -> None:
+    def record_materialization(
+        self, *, path: Path, artifact_id: str, st: os.stat_result | None = None
+    ) -> None:
         """Record the stat of a just-materialized artifact path.
 
         A path that does not exist records nothing: there is no stat to take,
         and an absent row simply means the next check hashes the content.
+
+        Parameters
+        ----------
+        st : os.stat_result | None
+            The stat the caller already took of *path*, which must then be
+            resolved; the content must not have changed since.
         """
-        resolved = path.resolve()
-        try:
-            st = resolved.stat()
-        except OSError:
-            return
+        if st is None:
+            path = path.resolve()
+            try:
+                st = path.stat()
+            except OSError:
+                return
+        resolved = path
         self._write(
             ProjectionOp(
                 sql="INSERT INTO materializations (path, artifact_id, size, mtime_ns) "

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 
 import logging
+import os
 import shutil
 import stat
 from pathlib import Path
@@ -262,9 +263,16 @@ class LocalArtifactStore:
         """
         if src_path.is_dir():
             record = self._store_directory(src_path, src_is_readonly=src_is_readonly)
-        else:
-            record = self._store_file(src_path, src_is_readonly=src_is_readonly)
-        self._record_materialization(path=src_path, artifact_id=record.artifact_id)
+            self._record_materialization(path=src_path, artifact_id=record.artifact_id)
+            return record
+
+        # One resolve and one stat serve the hash memo, the record's size and
+        # the materialization row: each further call is a system call the
+        # scheduler thread has to win the interpreter back after.
+        resolved = src_path.resolve()
+        st = resolved.stat()
+        record = self._store_file(src_path, src_is_readonly=src_is_readonly, stated=(resolved, st))
+        self._index.record_materialization(path=resolved, artifact_id=record.artifact_id, st=st)
         return record
 
     def retrieve(self, *, artifact_id: str, dest_path: Path) -> None:
@@ -534,11 +542,27 @@ class LocalArtifactStore:
         src_path: Path,
         *,
         src_is_readonly: bool = False,
+        stated: tuple[Path, os.stat_result] | None = None,
     ) -> ArtifactRecord:
-        """Store a single file as a blob."""
-        digest = self._hash_file(src_path)
+        """Store a single file as a blob.
+
+        Parameters
+        ----------
+        stated : tuple[Path, os.stat_result] | None
+            The resolved path and its stat, when the caller already has them.
+        """
+        resolved, st = stated if stated is not None else (src_path, src_path.stat())
+        if stated is not None and self._hash_memo is not None:
+            digest = self._hash_memo.hash_stated_file(resolved, st)
+        else:
+            digest = self._hash_file(src_path)
+        existing = self._index.artifact(digest)
+        if existing is not None and existing.kind == "blob" and self._blob_path(existing).exists():
+            # Already stored, bytes and row: writing the row again would
+            # change nothing in it.
+            return existing
         record = self._existing_blob_record(
-            digest=digest, extension=src_path.suffix, size=src_path.stat().st_size
+            digest=digest, extension=src_path.suffix, size=st.st_size
         )
         blob_path = self._blob_path(record)
 

@@ -334,3 +334,50 @@ def test_the_manifest_is_the_same_document_whichever_dumper_writes_it() -> None:
 
     assert text == yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False)
     assert yaml.safe_load(text) == manifest
+
+
+class TestAbsentArtifactsAreRemembered:
+    """A missing artifact row is looked up once per block, not once per ask."""
+
+    def test_a_miss_is_not_queried_again_inside_the_block(
+        self, index: CacheIndex, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        queries: list[str] = []
+        original = index._store.query
+
+        def counting(sql: str, params: Any = ()) -> Any:
+            queries.append(sql)
+            return original(sql, params)
+
+        monkeypatch.setattr(index._store, "query", counting)
+        with index.deferring_writes():
+            assert index.artifact("a" * 64) is None
+            assert index.artifact("a" * 64) is None
+        assert len(queries) == 1
+
+    def test_a_recorded_artifact_is_no_longer_absent(self, index: CacheIndex) -> None:
+        with index.deferring_writes():
+            assert index.artifact("a" * 64) is None
+            index.record_artifact(_artifact("a" * 64))
+            assert index.artifact("a" * 64) is not None
+        assert index.artifact("a" * 64) is not None
+
+    def test_a_miss_is_forgotten_when_the_block_ends(
+        self, index: CacheIndex, db_path: Path
+    ) -> None:
+        with index.deferring_writes():
+            assert index.artifact("a" * 64) is None
+        with CacheIndex.open(path=db_path) as other:
+            other.record_artifact(_artifact("a" * 64))
+        with index.deferring_writes():
+            assert index.artifact("a" * 64) is not None
+
+
+def test_a_stat_in_hand_gives_the_same_digest(index: CacheIndex, tmp_path: Path) -> None:
+    path = tmp_path / "out.txt"
+    path.write_text("payload")
+    resolved = path.resolve()
+    memo = HashMemo(index=index)
+    assert memo.hash_stated_file(resolved, resolved.stat()) == HashMemo(index=index).hash_file(
+        path
+    )

@@ -13,6 +13,7 @@ is re-hashed.
 
 from __future__ import annotations
 
+import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,7 +76,16 @@ class HashMemo:
             Hex-encoded BLAKE3 digest.
         """
         resolved = path.resolve()
-        key = _stat_key_for(resolved)
+        return self.hash_stated_file(resolved, resolved.stat())
+
+    def hash_stated_file(self, resolved: Path, st: os.stat_result) -> str:
+        """Return the digest of a resolved path whose stat the caller holds.
+
+        The same answer as :meth:`hash_file`, without resolving or statting
+        the path again.
+        """
+        path = resolved
+        key = _stat_key(st)
         with self._lock:
             cached = self._file_cache.get(key)
         if cached is not None:
@@ -179,7 +189,11 @@ def _fingerprint(key: _StatKey) -> str:
 
 def _stat_key_for(resolved_path: Path) -> _StatKey:
     """Build a stat key from a resolved (non-symlink) path."""
-    st = resolved_path.stat()
+    return _stat_key(resolved_path.stat())
+
+
+def _stat_key(st: os.stat_result) -> _StatKey:
+    """Build a stat key from a stat already taken."""
     return _StatKey(
         device=st.st_dev,
         inode=st.st_ino,

@@ -254,6 +254,9 @@ transaction:
   a task's completion makes, and neither then forces a commit. A held
   artifact is kept as the row will read once written, since the upsert keeps
   the first `created_at` and a known `remote_uri`.
+  An id found to have no row is remembered until the block ends, so the
+  several lookups that storing one new file makes cost one query. Another
+  process may add the row meanwhile; the upsert still merges with it.
 - A write nothing reads back through the index, `record_hit`'s counters, is
   marked `read_back=False`: no read commits it early.
 

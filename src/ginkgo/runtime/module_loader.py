@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import functools
 import importlib
 import importlib.util
 import sys
@@ -366,4 +367,10 @@ def resolve_module_file(module_name: str) -> str | None:
     """Return the source file for a loaded module when available."""
     module = sys.modules.get(module_name)
     module_file = getattr(module, "__file__", None) if module is not None else None
-    return str(Path(module_file).resolve()) if module_file else None
+    return _resolved(module_file) if module_file else None
+
+
+@functools.lru_cache(maxsize=None)
+def _resolved(module_file: str) -> str:
+    """Resolve a module's file once: every task of a module asks for it."""
+    return str(Path(module_file).resolve())
