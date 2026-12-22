@@ -131,6 +131,9 @@ answers from what changed:
   dependencies; a pending node that reaches zero is offered for preparation,
   earliest-registered first. A node waiting on the tasks its body returned is
   counted the same way and offered for finalizing.
+- A node that leaves `completed`, which happens only when reporting the
+  completion itself fails, has nothing to count it back on; the index is
+  rebuilt from the nodes' states.
 - A node that fails or is skipped queues its dependents, and the skip sweep
   looks only at those.
 - Retry-waiting nodes are kept as a set. Ready nodes are kept in the
@@ -288,10 +291,16 @@ The CP-SAT objective is one weighted sum whose weights are computed from the
 candidates on each solve, each tier's weight exceeding everything the tiers
 below can total. Fixed weights do not hold the order: a tier's reach grows
 with the ready set, and with more than 100 ready tasks declaration order
-used to outweigh priority. The solve has a one-second limit. If it returns
-nothing, or the weights would not fit in 64 bits, the selection falls back to
-taking candidates in rank order while they fit, which is feasible but not
-always the largest.
+used to outweigh priority. Declaration order enters as each candidate's rank
+among the candidates, not its place in the ready set, so the weights do not
+grow with the number of tasks waiting.
+
+The solve has a one-second limit. If it returns nothing, or the weights would
+not fit in 64 bits, the selection is made greedily (`_select_greedily`):
+candidates are taken in rank order while they fit, or smallest first when
+that starts more tasks. A solve that ran out of time is also replaced by the
+greedy selection when the greedy one starts more. The greedy selection is
+feasible but not always the largest.
 
 **Task priority.** `@task(priority=N)` declares a relative dispatch priority
 (range `[-1000, 1000]`, default `0`). When several tasks are ready

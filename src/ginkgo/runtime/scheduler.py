@@ -221,8 +221,7 @@ def _select(*, ready: ReadyQueue, budget: _Budget) -> list[int]:
 
     selected = _select_with_cp_sat(candidates=candidates, budget=budget)
     if selected is None:
-        ranked = sorted(candidates, key=_rank)
-        selected = [c.task.node_id for c in _take_while_fits(ranked, budget=budget)]
+        selected = _select_greedily(candidates=candidates, budget=budget)
     chosen = set(selected)
     ready.put_back(c for c in candidates if c.task.node_id not in chosen)
     return selected
@@ -395,6 +394,22 @@ def _take_while_fits(candidates: Iterable[_Candidate], *, budget: _Budget) -> li
     return taken
 
 
+def _select_greedily(*, candidates: list[_Candidate], budget: _Budget) -> list[int]:
+    """Select without the solver, starting as many tasks as a greedy pass can.
+
+    Taking candidates best-ranked first honours priority but can fill the
+    budget with a few large tasks. Starting the most tasks comes first, so
+    the smallest-first pass is taken instead whenever it starts more.
+    """
+    by_rank = _take_while_fits(sorted(candidates, key=_rank), budget=budget)
+    by_size = _take_while_fits(
+        sorted(candidates, key=lambda c: (c.task.threads, c.task.memory_gb, c.task.gpu, _rank(c))),
+        budget=budget,
+    )
+    taken = by_size if len(by_size) > len(by_rank) else by_rank
+    return [candidate.task.node_id for candidate in taken]
+
+
 # CP-SAT works in 64-bit integers; the objective is kept well inside them.
 _MAX_OBJECTIVE = 2**60
 # A selection is made on every dispatch, so a model the solver cannot finish
@@ -435,8 +450,13 @@ def _select_with_cp_sat(*, candidates: list[_Candidate], budget: _Budget) -> lis
     most = min(budget.jobs, len(candidates))
     lowest_priority = min(task.priority for task in tasks)
     priorities = [task.priority - lowest_priority for task in tasks]
-    latest = max(c.index for c in candidates)
-    earliness = [latest - c.index + 1 for c in candidates]
+    # Earliness only has to order the candidates, so it is their rank among
+    # themselves. Their place in the whole ready set would scale every weight
+    # above it by the size of that set, and push a large one past the limit.
+    by_declaration = sorted(range(len(candidates)), key=lambda i: candidates[i].index)
+    earliness = [0] * len(candidates)
+    for place, i in enumerate(by_declaration):
+        earliness[i] = len(candidates) - place
     priority_weight = most * max(earliness) + 1
     cores_weight = priority_weight * (most * max(priorities) + 1)
     count_weight = cores_weight * (min(budget.cores, sum(t.threads for t in tasks)) + 1)
@@ -456,6 +476,14 @@ def _select_with_cp_sat(*, candidates: list[_Candidate], budget: _Budget) -> lis
     # only stopped the solve. Left alone, the interrupt reaches the run.
     solver.parameters.catch_sigint_signal = False
     solver.parameters.max_time_in_seconds = _SOLVER_SECONDS
-    if solver.Solve(model) not in {cp_model.OPTIMAL, cp_model.FEASIBLE}:
+    status = solver.Solve(model)
+    if status not in {cp_model.OPTIMAL, cp_model.FEASIBLE}:
         return None
-    return [task.node_id for task, var in zip(tasks, chosen, strict=True) if solver.Value(var)]
+    selected = [task.node_id for task, var in zip(tasks, chosen, strict=True) if solver.Value(var)]
+    if status == cp_model.FEASIBLE:
+        # Out of time: what the solver had so far may start fewer tasks than
+        # a greedy pass would.
+        greedy = _select_greedily(candidates=candidates, budget=budget)
+        if len(greedy) > len(selected):
+            return greedy
+    return selected

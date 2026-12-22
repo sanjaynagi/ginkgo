@@ -308,6 +308,27 @@ class TestWarmOutputHashes:
 
             assert memo.reads == 0
 
+    def test_a_locked_database_does_not_fail_the_task_that_wrote_the_output(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        @task()
+        def produce() -> file:
+            return file("out.txt")
+
+        out = tmp_path / "out.txt"
+        out.write_text("abc")
+
+        def locked(self: CacheIndex, **_: Any) -> None:
+            raise StoreLockedError(path=tmp_path / "ginkgo.db", timeout_ms=1)
+
+        monkeypatch.setattr(CacheIndex, "record_digest", locked)
+        with CacheIndex.in_memory() as index:
+            store = CacheStore(
+                index=index, root=tmp_path / "cache", hash_memo=HashMemo(index=index)
+            )
+
+            store.warm_output_hashes(result=file(str(out)), task_def=produce, resolved_args={})
+
 
 def test_the_manifest_is_the_same_document_whichever_dumper_writes_it() -> None:
     manifest = {

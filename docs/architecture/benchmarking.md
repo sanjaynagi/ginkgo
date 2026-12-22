@@ -68,6 +68,8 @@ point is `pixi run benchmark-scale`, which runs `python -m benchmarks.scale.run`
   the graph, not a uniform slowdown.
 - Results go to `benchmarks/results/scale/`. CI runs `fanout` and `pipeline`
   at 1,000 and 4,000 tasks with `--max-growth 1.5` on every event.
+- The runner exits non-zero when any run did not succeed, with or without a
+  growth limit: a run that failed measured nothing.
 
 ### Scheduler loop timings
 

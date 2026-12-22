@@ -94,3 +94,32 @@ def test_every_shape_runs_cold_then_fully_cached(tmp_path: Path) -> None:
         cached = record["cached_task_count"]
         assert cached == (record["task_count"] if record["mode"] == "cached" else 0)
     assert not any((tmp_path / "workspaces").iterdir())
+
+
+def test_a_run_that_did_not_succeed_fails_the_benchmark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from benchmarks.scale import run
+
+    def crashed(**_: Any) -> tuple[Path, list[ScaleRecord]]:
+        return tmp_path, [_record(tasks=1000, seconds=1.0, status="crashed")]
+
+    monkeypatch.setattr(run, "run_scale_benchmarks", crashed)
+    monkeypatch.setattr(run.sys, "argv", ["run"])
+
+    assert run.main() == 1
+    assert "crashed" in capsys.readouterr().err
+
+
+def test_runs_that_all_succeed_pass_without_a_growth_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from benchmarks.scale import run
+
+    def succeeded(**_: Any) -> tuple[Path, list[ScaleRecord]]:
+        return tmp_path, [_record(tasks=1000, seconds=1.0)]
+
+    monkeypatch.setattr(run, "run_scale_benchmarks", succeeded)
+    monkeypatch.setattr(run.sys, "argv", ["run"])
+
+    assert run.main() == 0
