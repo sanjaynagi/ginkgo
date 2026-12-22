@@ -42,7 +42,7 @@ from ginkgo.runtime.task_validation import (
 )
 from ginkgo.core.hashing import hash_bytes, hash_directory, hash_file, hash_str
 from ginkgo.formatting import now_iso
-from ginkgo.runtime.caching.index import CacheIndex
+from ginkgo.runtime.caching.index import CacheEntry, CacheIndex
 from ginkgo.store.jsonio import dumps_or_none
 from ginkgo.runtime.environment.secrets import redact_value, secret_identity
 from ginkgo.runtime.artifacts.value_codec import (
@@ -423,19 +423,34 @@ class CacheStore:
             )
         return labels
 
-    def load(self, *, cache_key: str, task_def: TaskDef) -> Any:
+    def load(self, *, cache_key: str, task_def: TaskDef, entry: CacheEntry | None = None) -> Any:
         """Load a cached result if present and still valid for its environment.
 
         An entry is present only when the index holds its row: the bytes
         under the cache root of a key the database no longer knows (a lost
         ``ginkgo.db``, say) are stranded, never served.
+
+        Parameters
+        ----------
+        entry : CacheEntry | None
+            The index row for *cache_key*, when the caller has already read
+            it; it is looked up otherwise.
         """
         entry_dir = self._entry_dir(cache_key)
         output_path = entry_dir / "output.json"
-        if not output_path.exists() or not self.index.has_entry(cache_key):
+        if entry is None and not self.index.has_entry(cache_key):
+            return MISSING
+        try:
+            encoded = output_path.read_bytes()
+        except FileNotFoundError:
+            return MISSING
+        except OSError as exc:
+            logger.warning("Ignoring unreadable cache entry %s: %s", cache_key, exc)
             return MISSING
 
-        if not self._env_materialization_matches(cache_key=cache_key, task_def=task_def):
+        if not self._env_materialization_matches(
+            cache_key=cache_key, task_def=task_def, entry=entry
+        ):
             return MISSING
 
         # An entry this codec cannot read — cut short, written by a codec this
@@ -444,7 +459,7 @@ class CacheStore:
         # replaces it once the task has actually run.
         try:
             return decode_value(
-                json.loads(output_path.read_text(encoding="utf-8")),
+                json.loads(encoded),
                 base_dir=entry_dir,
                 artifact_store=self._artifact_store,
             )
@@ -620,6 +635,7 @@ class CacheStore:
         task_def: TaskDef,
         value: Any,
         resolved_args: dict[str, Any],
+        artifact_ids: dict[str, str] | None = None,
     ) -> bool:
         """Ensure cached file and folder outputs are materialized correctly.
 
@@ -635,7 +651,8 @@ class CacheStore:
             store. ``False`` if the cached artifact metadata is incomplete or
             a restore fails.
         """
-        artifact_ids = self.load_artifact_ids(cache_key=cache_key)
+        if artifact_ids is None:
+            artifact_ids = self.load_artifact_ids(cache_key=cache_key)
         if artifact_ids is None:
             return False
         if not isinstance(value, DynamicTemplate) and not self._validate_output_value(
@@ -1070,7 +1087,9 @@ class CacheStore:
             env_hash=env_hash, host=socket.gethostname(), materialized_digest=digest
         )
 
-    def _env_materialization_matches(self, *, cache_key: str, task_def: TaskDef) -> bool:
+    def _env_materialization_matches(
+        self, *, cache_key: str, task_def: TaskDef, entry: CacheEntry | None = None
+    ) -> bool:
         """Return whether an entry's environment still matches the local one.
 
         Keys name the *declared* environment, so drift the declaration does not
@@ -1092,7 +1111,8 @@ class CacheStore:
         if task_def.env is None or self.backend is None:
             return True
 
-        entry = self.index.entry(cache_key)
+        if entry is None:
+            entry = self.index.entry(cache_key)
         recorded = entry.env_materialized_digest if entry is not None else None
         if recorded is None:
             return True

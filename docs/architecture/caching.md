@@ -81,6 +81,13 @@ too, so pruning entries does not bound it. Hit counting happens in the projector
 `TaskCacheHit`, because the cache itself never learns that a value it handed out
 was used.
 
+**What a hit reads.** A lookup reads the entry's index row once
+(`NodeCache.content_lookup`). That one read serves the presence check, the
+environment check, output validation, the digests passed downstream, the
+runner extras replayed and the outputs reported; the `CacheHit` carries the
+artifact ids and extras to the evaluator. A re-run of a large workflow is
+almost entirely hits, so each extra read is paid once per task.
+
 ## Remembering digests between runs
 
 `HashMemo` caches content digests by stat fingerprint — device, inode, size,

@@ -654,7 +654,9 @@ def _probe_node(
         return "cached", (), cached_value.template
     node.result = cached_value
     node.state = "completed"
-    evaluator.node_cache.propagate_known_digests(cache_key=cache_key)
+    artifact_ids = cache_store.load_artifact_ids(cache_key=cache_key)
+    if artifact_ids is not None:
+        evaluator.node_cache.propagate_known_digests(artifact_ids=artifact_ids)
     return "cached", (), None
 
 

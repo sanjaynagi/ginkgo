@@ -573,6 +573,25 @@ class TestEvaluate:
         assert len([e for e in event_collector.events if isinstance(e, TaskCacheHit)]) == 3
         assert (Path(".ginkgo") / "cache").exists()
 
+    def test_a_cache_hit_reads_its_index_entry_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        expr = sum_keyword_pair_task(
+            left=logged_work_task(x=1, log_path="once.log"),
+            right=logged_work_task(x=2, log_path="once.log"),
+        )
+        assert evaluate(expr) == 5
+
+        reads: list[str] = []
+        entry = CacheIndex.entry
+
+        def counting(self: CacheIndex, cache_key: str) -> Any:
+            reads.append(cache_key)
+            return entry(self, cache_key)
+
+        monkeypatch.setattr(CacheIndex, "entry", counting)
+        assert evaluate(expr) == 5
+
+        assert len(reads) == len(set(reads)) == 3
+
     @pytest.mark.parametrize(
         "wrap", [lambda expr: expr, lambda expr: {"nested": [expr]}], ids=["direct", "nested"]
     )

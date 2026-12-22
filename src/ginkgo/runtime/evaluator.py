@@ -46,7 +46,7 @@ from ginkgo.runtime.remote_dispatch import (
 from ginkgo.runtime.remote_executor import RemoteDispatchStats
 from ginkgo.runtime.artifacts.output_index import output_summary
 from ginkgo.runtime.caching.cache import MISSING, CacheStore, DynamicTemplate
-from ginkgo.runtime.caching.node_cache import NodeCache
+from ginkgo.runtime.caching.node_cache import CacheHit, NodeCache
 from ginkgo.runtime.caching.digest_registry import DigestRegistry
 from ginkgo.runtime.caching.hash_memo import HashMemo
 from ginkgo.runtime.caching.index import CacheIndex
@@ -2103,7 +2103,7 @@ class ConcurrentEvaluator:
             annotation=annotation, value=node.resolved_args.get(name)
         )
 
-    def _replay_runner_extras(self, *, node: NodeRun, cache_key: str) -> None:
+    def _replay_runner_extras(self, *, node: NodeRun, extra: dict[str, Any] | None) -> None:
         """Record against a cache hit what its runner recorded when it ran.
 
         A runner keeps such facts in ``node.runner_extras`` (a notebook's
@@ -2112,8 +2112,7 @@ class ConcurrentEvaluator:
         """
         if self.run_dir is None:
             return
-        cached = self._cache_store.load_extra_meta(cache_key=cache_key) or {}
-        extras = cached.get("runner_extras")
+        extras = (extra or {}).get("runner_extras")
         if isinstance(extras, dict) and extras:
             self._annotate_task(node=node, fields=extras)
 
@@ -2176,7 +2175,7 @@ class ConcurrentEvaluator:
         )
         if hit is None:
             return False
-        self._record_cache_hit(node=node, cache_key=hit.cache_key)
+        self._record_cache_hit(node=node, hit=hit)
         if isinstance(hit.value, DynamicTemplate):
             node.replaying_cache = True
             expanded = self._expand_dynamic(node=node, value=hit.value.template)
@@ -2193,7 +2192,7 @@ class ConcurrentEvaluator:
             outputs=self._output_summary_for(
                 node=node,
                 value=hit.value,
-                artifact_ids=self._cache_store.load_artifact_ids(cache_key=hit.cache_key),
+                artifact_ids=hit.artifact_ids,
             ),
         )
         return True
@@ -2202,8 +2201,9 @@ class ConcurrentEvaluator:
         """Return whether ``--rerun`` names *node*, so its cache is not consulted."""
         return not self.rerun.isdisjoint(node.rerun_names)
 
-    def _record_cache_hit(self, *, node: NodeRun, cache_key: str) -> None:
-        """Record that *node* is served by the entry under *cache_key*."""
+    def _record_cache_hit(self, *, node: NodeRun, hit: CacheHit) -> None:
+        """Record that *node* is served by the entry *hit* names."""
+        cache_key = hit.cache_key
         if node.attempt == 0:
             node.attempt = 1
 
@@ -2212,9 +2212,9 @@ class ConcurrentEvaluator:
         # and a hit routed through the ledger's writer could land while
         # another process held the write lock for a save.
         self._cache_index.record_hit(cache_key)
-        self._node_cache.propagate_known_digests(cache_key=cache_key)
+        self._node_cache.propagate_known_digests(artifact_ids=hit.artifact_ids)
         self._remove_tmp_paths(node)
-        self._replay_runner_extras(node=node, cache_key=cache_key)
+        self._replay_runner_extras(node=node, extra=hit.extra)
         self._emit_task_event(
             TaskCacheHit,
             node=node,

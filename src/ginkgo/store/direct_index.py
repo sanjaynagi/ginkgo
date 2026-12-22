@@ -52,7 +52,9 @@ class DirectIndex:
         self._deferring = 0
         self._held: list[ProjectionOp] = []
         # Whether a held write changes what some read would return.
-        self._held_is_readable = False
+        # The tables the held writes change that a read could return; ``*``
+        # stands for a write that did not say.
+        self._held_tables: set[str] = set()
 
     @classmethod
     def open(cls, *, path: Path, readonly: bool = False) -> Self:
@@ -147,7 +149,8 @@ class DirectIndex:
         with self._lock:
             if not self._held:
                 return
-            ops, self._held, self._held_is_readable = self._held, [], False
+            ops, self._held = self._held, []
+            self._held_tables.clear()
             try:
                 with self._store.transaction():
                     self._store.apply(ops)
@@ -158,7 +161,12 @@ class DirectIndex:
         """Called once the held writes have left memory, committed or not."""
 
     def _query(
-        self, sql: str, params: Sequence[Any] = (), *, sees_held_writes: bool = False
+        self,
+        sql: str,
+        params: Sequence[Any] = (),
+        *,
+        sees_held_writes: bool = False,
+        tables: tuple[str, ...] = (),
     ) -> list[Any]:
         """Run one read under the index's lock.
 
@@ -167,13 +175,24 @@ class DirectIndex:
         sees_held_writes : bool
             The caller has already accounted for the held writes that could
             change this read's answer, so they need not be committed first.
+        tables : tuple[str, ...]
+            The tables the read draws on. Held writes to other tables are
+            then left held. Empty means the read did not say, and any held
+            write a read could return is committed first.
         """
         with self._lock:
-            if self._held_is_readable and not sees_held_writes:
-                self.flush()
+            if self._held_tables and not sees_held_writes:
+                if (
+                    not tables
+                    or "*" in self._held_tables
+                    or self._held_tables.intersection(tables)
+                ):
+                    self.flush()
             return self._store.query(sql, params)
 
-    def _write(self, *ops: ProjectionOp, read_back: bool = True) -> None:
+    def _write(
+        self, *ops: ProjectionOp, read_back: bool = True, tables: tuple[str, ...] = ()
+    ) -> None:
         """Run *ops* in one transaction, or hold them if writes are deferred.
 
         Parameters
@@ -183,6 +202,9 @@ class DirectIndex:
             write. ``False`` for a write nothing here reads, a hit counter
             say: it is then held until the block ends, and no read commits
             it early.
+        tables : tuple[str, ...]
+            The tables *ops* change, so that a read of other tables need not
+            commit them. Empty means every read commits them first.
         """
         with self._lock:
             # A read-only store refuses the write; let it do so now.
@@ -192,6 +214,7 @@ class DirectIndex:
                     self._store.apply(ops)
                 return
             self._held.extend(ops)
-            self._held_is_readable = self._held_is_readable or read_back
+            if read_back:
+                self._held_tables.update(tables or ("*",))
             if len(self._held) >= _MAX_HELD_OPS:
                 self.flush()

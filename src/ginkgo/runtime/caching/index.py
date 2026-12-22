@@ -74,6 +74,8 @@ INSERT OR IGNORE INTO cache_entries (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
+_ENTRY_TABLES = ("cache_entries", "cache_artifacts")
+
 _INSERT_ARTIFACT = """
 INSERT INTO artifacts (
   artifact_id, kind, digest_algorithm, digest_hex, extension, size,
@@ -243,7 +245,7 @@ class CacheIndex(DirectIndex):
             )
             for path, artifact_id in artifact_ids.items()
         ]
-        self._write(*ops)
+        self._write(*ops, tables=_ENTRY_TABLES)
 
     def entry(self, cache_key: str) -> CacheEntry | None:
         """Return one cache entry, or ``None`` when the index has no such row."""
@@ -251,12 +253,14 @@ class CacheIndex(DirectIndex):
             rows = self._query(
                 f"SELECT {', '.join(ENTRY_COLUMNS)} FROM cache_entries WHERE cache_key = ?",  # noqa: S608
                 (cache_key,),
+                tables=_ENTRY_TABLES,
             )
             if not rows:
                 return None
             artifacts = self._query(
                 "SELECT path, artifact_id FROM cache_artifacts WHERE cache_key = ?",
                 (cache_key,),
+                tables=_ENTRY_TABLES,
             )
         row = dict(rows[0])
         row["artifact_ids"] = {str(a["path"]): str(a["artifact_id"]) for a in artifacts}
@@ -267,7 +271,9 @@ class CacheIndex(DirectIndex):
         with self._lock:
             return bool(
                 self._query(
-                    "SELECT 1 FROM cache_entries WHERE cache_key = ? LIMIT 1", (cache_key,)
+                    "SELECT 1 FROM cache_entries WHERE cache_key = ? LIMIT 1",
+                    (cache_key,),
+                    tables=_ENTRY_TABLES,
                 )
             )
 
@@ -374,7 +380,8 @@ class CacheIndex(DirectIndex):
                         record.storage_backend,
                         record.remote_uri,
                     ),
-                )
+                ),
+                tables=("artifacts",),
             )
             if self._held:
                 # What a read of the row will return once this is committed:
@@ -446,7 +453,11 @@ class CacheIndex(DirectIndex):
 
     def stat_index_lookup(self, stat_key: str) -> str | None:
         """Return the content key a stat fingerprint last resolved to."""
-        rows = self._query("SELECT cache_key FROM stat_index WHERE stat_key = ?", (stat_key,))
+        rows = self._query(
+            "SELECT cache_key FROM stat_index WHERE stat_key = ?",
+            (stat_key,),
+            tables=("stat_index",),
+        )
         return str(rows[0]["cache_key"]) if rows else None
 
     def record_stat_index(self, *, stat_key: str, cache_key: str) -> None:
@@ -456,7 +467,8 @@ class CacheIndex(DirectIndex):
                 sql="INSERT INTO stat_index (stat_key, cache_key) VALUES (?, ?) "
                 "ON CONFLICT (stat_key) DO UPDATE SET cache_key=excluded.cache_key",
                 params=(stat_key, cache_key),
-            )
+            ),
+            tables=("stat_index",),
         )
 
     # -- materializations ----------------------------------------------------
@@ -489,7 +501,8 @@ class CacheIndex(DirectIndex):
                 "artifact_id=excluded.artifact_id, size=excluded.size, "
                 "mtime_ns=excluded.mtime_ns",
                 params=(str(resolved), artifact_id, st.st_size, st.st_mtime_ns),
-            )
+            ),
+            tables=("materializations",),
         )
 
     def materialized_artifact_id(self, *, path: Path) -> str | None:
@@ -504,6 +517,7 @@ class CacheIndex(DirectIndex):
         rows = self._query(
             "SELECT artifact_id, size, mtime_ns FROM materializations WHERE path = ?",
             (str(resolved),),
+            tables=("materializations",),
         )
         if not rows:
             return None
@@ -615,7 +629,8 @@ class CacheIndex(DirectIndex):
                     "VALUES (?, ?, ?, ?) ON CONFLICT (kind, fingerprint) DO UPDATE SET "
                     "digest=excluded.digest, last_seen=excluded.last_seen",
                     params=(kind, fingerprint, digest, now_iso()),
-                )
+                ),
+                tables=("digest_memo",),
             )
             if self._held:
                 self._held_digests[(kind, fingerprint)] = digest

@@ -220,7 +220,10 @@ payload has no such key and replays unchanged. `task_skipped` is in
 once.
 
 A batch holding a terminal event commits as soon as no further event is
-already queued behind it. A quiet run therefore commits each task's end
+already queued behind it. The completion of a task served from the cache is
+the exception: it ended nothing that was running, and a re-run produces
+thousands of them faster than each could be committed alone, so it waits for
+the batch. A quiet run therefore commits each task's end
 immediately; a run whose tasks end faster than they can be written commits
 them many to a transaction, still within the 256-event and 50 ms bounds.
 
@@ -259,6 +262,11 @@ transaction:
   process may add the row meanwhile; the upsert still merges with it.
 - A write nothing reads back through the index, `record_hit`'s counters, is
   marked `read_back=False`: no read commits it early.
+- A write names the tables it changes and a read the tables it draws on, so
+  a read commits held writes only when they could change its answer. A
+  cache hit writes the stat index and reads entries, artifacts and
+  materializations; without this each hit committed the one before it. A
+  write or read that names no table is treated as touching all of them.
 
 The evaluator opens a block around each scheduler pass's completions, its
 preparations and its finalizations, so a pass's cache rows are committed
