@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import socket
+import stat
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -725,10 +726,14 @@ class CacheStore:
     def _validate_file_output(self, path: Path, *, artifact_ids: dict[str, str]) -> bool:
         """Ensure one managed file output matches its cached artifact."""
         artifact_id = artifact_ids.get(str(path))
-        if artifact_id is None or not self._artifact_store.exists(artifact_id=artifact_id):
+        if artifact_id is None:
             return False
-        if self._artifact_store.matches(artifact_id=artifact_id, path=path):
-            self._artifact_store.restock(artifact_id=artifact_id, path=path)
+        # One read of the artifact's row serves all three questions.
+        record = self._artifact_store.load_record(artifact_id=artifact_id)
+        if record is None:
+            return False
+        if self._artifact_store.matches(artifact_id=artifact_id, path=path, record=record):
+            self._artifact_store.restock(artifact_id=artifact_id, path=path, record=record)
             return True
         self._artifact_store.restore(artifact_id=artifact_id, dest_path=path)
         return self._artifact_store.matches(artifact_id=artifact_id, path=path)
@@ -736,10 +741,14 @@ class CacheStore:
     def _validate_folder_output(self, path: Path, *, artifact_ids: dict[str, str]) -> bool:
         """Ensure one managed folder output matches its cached artifact."""
         artifact_id = artifact_ids.get(str(path))
-        if artifact_id is None or not self._artifact_store.exists(artifact_id=artifact_id):
+        if artifact_id is None:
             return False
-        if self._artifact_store.matches(artifact_id=artifact_id, path=path):
-            self._artifact_store.restock(artifact_id=artifact_id, path=path)
+        # One read of the artifact's row serves all three questions.
+        record = self._artifact_store.load_record(artifact_id=artifact_id)
+        if record is None:
+            return False
+        if self._artifact_store.matches(artifact_id=artifact_id, path=path, record=record):
+            self._artifact_store.restock(artifact_id=artifact_id, path=path, record=record)
             return True
         self._artifact_store.restore(artifact_id=artifact_id, dest_path=path)
         return self._artifact_store.matches(artifact_id=artifact_id, path=path)
@@ -1542,9 +1551,12 @@ class CacheStore:
             return _remote_ref_component(value)
 
         if annotation is file or isinstance(value, file):
-            path = Path(str(value)).resolve()
-            if path.is_file():
-                st = path.stat()
+            # A stat follows symlinks itself; the path need not be resolved.
+            try:
+                st = Path(str(value)).stat()
+            except (OSError, ValueError):
+                return {"type": "file", "missing": True}
+            if stat.S_ISREG(st.st_mode):
                 return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "type": "file"}
             return {"type": "file", "missing": True}
 
@@ -1571,7 +1583,7 @@ class CacheStore:
         # (see ``is_content_trackable_path_value``) is fingerprinted by stat,
         # not by digest, so ``--trust-mtimes`` stays a fast surrogate.
         if is_content_trackable_path_value(annotation=annotation, value=value):
-            st = Path(str(value)).resolve().stat()
+            st = Path(str(value)).stat()
             return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "type": "file"}
 
         # For non-path types, use the same hash as the content-addressed path.

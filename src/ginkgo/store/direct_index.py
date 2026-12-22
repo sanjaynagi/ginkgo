@@ -51,7 +51,6 @@ class DirectIndex:
         self._lock = threading.RLock()
         self._deferring = 0
         self._held: list[ProjectionOp] = []
-        # Whether a held write changes what some read would return.
         # The tables the held writes change that a read could return; ``*``
         # stands for a write that did not say.
         self._held_tables: set[str] = set()
