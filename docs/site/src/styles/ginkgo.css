@@ -11,33 +11,33 @@
 	--ginkgo-display: 'Outfit', system-ui, sans-serif;
 	--sl-font: 'Hanken Grotesk', system-ui, sans-serif;
 	--sl-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
-	--ginkgo-gold: #f2c230;
+	--ginkgo-gold: #d2a157;
 
 	/* Dark: the forest at dusk. */
-	--sl-color-accent-low: #0f4544;
-	--sl-color-accent: #14a3a6;
-	--sl-color-accent-high: #a6e6e3;
-	--sl-color-white: #f2f8f5;
-	--sl-color-gray-1: #dfeae6;
-	--sl-color-gray-2: #bcd3cc;
-	--sl-color-gray-3: #87a69e;
-	--sl-color-gray-4: #4f716a;
-	--sl-color-gray-5: #24433f;
-	--sl-color-gray-6: #12302e;
-	--sl-color-black: #0b2422;
+	--sl-color-accent-low: #173f31;
+	--sl-color-accent: #5fae8b;
+	--sl-color-accent-high: #b8e3cd;
+	--sl-color-white: #f3f7f5;
+	--sl-color-gray-1: #e0e9e5;
+	--sl-color-gray-2: #bed1c9;
+	--sl-color-gray-3: #8aa399;
+	--sl-color-gray-4: #526e62;
+	--sl-color-gray-5: #274036;
+	--sl-color-gray-6: #152d23;
+	--sl-color-black: #0e2219;
 }
 
 :root[data-theme='light'] {
 	/* Light: the clearing. */
-	--sl-color-accent-low: #cdeeee;
-	--sl-color-accent: #0b6e70;
-	--sl-color-accent-high: #063c3d;
-	--sl-color-white: #13201d;
-	--sl-color-gray-1: #26332f;
-	--sl-color-gray-2: #3d4b47;
-	--sl-color-gray-3: #63716c;
-	--sl-color-gray-4: #94a39d;
-	--sl-color-gray-5: #cbd8d1;
+	--sl-color-accent-low: #d5ecdf;
+	--sl-color-accent: #1f6b4f;
+	--sl-color-accent-high: #0f3a2b;
+	--sl-color-white: #141f1a;
+	--sl-color-gray-1: #27322d;
+	--sl-color-gray-2: #3e4a45;
+	--sl-color-gray-3: #64706b;
+	--sl-color-gray-4: #96a29c;
+	--sl-color-gray-5: #ccd7d2;
 	--sl-color-gray-6: #e6ede7;
 	--sl-color-gray-7: #f1f5f0;
 	--sl-color-black: #f8faf6;
@@ -68,16 +68,8 @@ h1#_top {
 	border-top: 2px solid var(--sl-color-accent);
 }
 
-/* The header carries the home page's wordmark: the leaf, then "ginkgo". */
-.site-title {
-	font-family: var(--ginkgo-display);
-	font-weight: 300;
-	font-size: 1.6rem;
-	letter-spacing: 0.01em;
-	text-transform: lowercase;
-	color: var(--sl-color-white);
-}
-.site-title img { height: 1.7rem; }
+/* The header carries the full ginkgo wordmark, light or dark to suit the theme. */
+.site-title img { height: 2.6rem; }
 
 /* Code in a heading reads as part of the heading, not as a box. */
 .sl-markdown-content :is(h1, h2, h3, h4) code {
@@ -88,7 +80,7 @@ h1#_top {
 	color: var(--sl-color-accent-high);
 }
 
-/* Cards and their icons in the leaf's teal, not Starlight's rainbow. */
+/* Cards and their icons in the leaf's jade, not Starlight's rainbow. */
 .sl-markdown-content .card {
 	--sl-card-border: var(--sl-color-accent);
 	--sl-card-bg: var(--sl-color-accent-low);
